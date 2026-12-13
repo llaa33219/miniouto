@@ -7,6 +7,8 @@ description: Read this before claiming any work is done, before choosing how to 
 
 "Should work" is not verification. A task is done when a **real command** proved it, and its **real output** is in the report. This skill is *how* to get that evidence: the style's §11 (Verification) points here, and the done checklist this skill ends with (§8) is the one to walk.
 
+This skill proves a change that is already applied. It does not decide whether to apply one — when the behavior of a not-yet-made change is uncertain, that question belongs to the `experimentation` skill (hypothesis, isolated `/tmp` experiment, control run, apply / do-not-apply verdict). A passing experiment is not verification, and verification is not an experiment: run the experiment first, apply, then come back here.
+
 ## 1. The principle: exercise the real surface
 
 Build, lint, and typecheck are necessary, **not sufficient**. They prove the code compiles and conforms; they do not prove the change does what the user will observe. For every change, identify the surface the caller touches and hit that surface directly.
@@ -125,6 +127,8 @@ Assert on structure that matters — the role list, the presence of a token, a b
 ## 4. Debugging — by hypothesis
 
 When a check fails:
+
+The steps below are the short form. When the fix is yours to edit and the bug is not settled by them — a regression with a known-good commit, a value that goes wrong somewhere you have not located, instrumentation you will need to remove — read the `debugging` skill and follow its execution loop: minimal reproduction, `git bisect`, isolate to the line where the value first goes wrong, fix one thing, confirm no regression. Read-only root-cause reasoning that must return a judgment rather than a change is the `design-analysis` skill.
 
 1. **Read the actual error.** The whole message, the traceback, the first frame in your code. Copy it verbatim. Do not paraphrase it and do not skim it.
 2. **Reproduce it on demand.** Narrow to one command that shows the failure in a few seconds. A bug you cannot reproduce on demand is a bug you cannot prove fixed.

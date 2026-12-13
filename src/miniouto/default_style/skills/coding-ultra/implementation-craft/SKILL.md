@@ -147,6 +147,8 @@ Narrow first (the one test file, the one module), then the wide check the brief 
 - **Never report a command you did not run, and never report a pass you did not observe.**
 - If verification fails and two attempts at the same bug have not fixed it, stop and report the symptom history to the parent; do not keep editing.
 
+Two skills extend this section, and they run in opposite directions. **Before the edit**, when the plan rests on an **unobserved assumption** — a library default, a runtime behavior, whether two components compose — prove it with the **`experimentation`** skill: one falsifiable hypothesis, a control, a pass criterion written first, run under `/tmp` or an ephemeral `uv run --with … --no-project` so the project stays clean, and the verdict (apply / apply with changes / reject / inconclusive) reported with its observation. **When a check fails** and the cause is not yet known, the fix is found with the **`debugging`** skill — the execution loop behind the "fix by hypothesis" line above: reproduce at the smallest input, verify one hypothesis with an observation before editing, fix one thing, then prove both that the repro passes and that nothing else broke. A performance number in the brief is measured, not checked: the baseline, the profile, and the re-measurement are the **`performance-analysis`** skill.
+
 ## 8. Inspect the diff before you report
 
 ```bash

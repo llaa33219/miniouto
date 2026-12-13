@@ -78,6 +78,8 @@ For a signature, prefer the source: `rg -n 'def run\(' .venv/lib/python3.12/site
 
 Cross-check any surprising or load-bearing claim against a second source — the changelog for a behavior change, the source for a default, a second official page for a recommended usage. Two sources that agree end the search. A claim the primary source does not support goes under **Unverified**.
 
+When the sources do **not** agree — the official documentation one way, a changelog or an issue thread another, a blog post about a version that no longer exists — that is no longer a lookup but a reconciliation: find the variable the two differ on (version, date, platform, definition) and resolve it. The credibility table, the reconciliation table, and the per-claim evidence table are in the **`deep-research`** skill, which routes each sub-question back here or to `web-research`. Read it for a deep investigation: a migration or architecture decision, a landscape survey, or any question several sources must settle.
+
 Quote sparingly; link precisely. A quote is verbatim from the extracted text. A page number is not enough — name the section heading.
 
 ## 6. Procedure

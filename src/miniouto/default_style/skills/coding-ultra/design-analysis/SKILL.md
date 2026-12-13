@@ -43,6 +43,8 @@ When the brief is a bug or a failure:
 4. **For each mechanism, state what observation would confirm or refute it**, and check it against the repository if the code can answer it.
 5. **Rank by fit:** which mechanism explains *all* the symptoms with the fewest assumptions.
 
+This section reasons about a symptom history from evidence the brief supplies; it runs nothing. When the failure can be **run** — it is in front of the editor, in code it can execute — finding the mechanism is not a reasoning problem but an observation one, and the procedure is the **`debugging`** skill: reproduce narrowly, form one hypothesis, **verify it with an observation before editing**, fix one thing, prove both the repro and the absence of regressions. The two meet at the escalation rule: after two failed fix attempts the editor stops and hands the symptom history to a `deep-thinker`, whose candidate mechanisms this section is how to rank.
+
 ## 4. Enumerate the options
 
 List the **realistic** options — typically two to four. An option nobody would pick is noise. For each:

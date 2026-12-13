@@ -102,7 +102,7 @@ The parent owns verification. In order, with real tool calls:
 
 ## 3. Debugging — by hypothesis, never by trial
 
-**Never change code "to see what happens".** Every edit is the test of a stated hypothesis.
+**Never change code "to see what happens".** Every edit is the test of a stated hypothesis. When a change is a bug fix and you need the execution procedure — the minimal reproducer, isolation, `git bisect` in a scratch worktree, instrumentation commands, and the regression check — read the `debugging` skill; it runs this loop step by step.
 
 ```
 1. READ the actual error        → full text, the first frame in your code, the last line
@@ -180,3 +180,4 @@ If any item cannot hold, the task is not done. Say which check failed, why, and 
 | A subagent says it passed | `git diff`, `rwe read`, run it yourself. |
 | A check is in the way | Do not weaken it. Report it. |
 | Could not verify something | Say "not verified" and name it under residual risk. |
+| Still deciding *whether* to make the change — comparing approaches, probing an unfamiliar API | That is exploration, not verification: read the `experimentation` skill. This skill proves a change already made; that one tests options before any project file is edited. |

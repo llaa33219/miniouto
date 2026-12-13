@@ -24,6 +24,7 @@ Throughout: dispatch through Bash with the mechanics in the `delegation-mechanic
 3. **Release every angle in the same response** as N separate `--bg` commands.
 4. **Do not survey the tree yourself.** A small tree reduces the *brief size and the number of angles*, never the delegation default: scope one context subagent tightly instead. Orientation (the first-contact sweep) is not mapping.
 5. **On return**, check each result: absolute paths present, each with a rationale; negative results stated with the patterns that were run.
+6. **An angle that is an investigation** — several external sources must be weighed against each other before it can be answered — is briefed through the `deep-research` skill, which routes each sub-question to `researcher-docs` or `researcher-web`; a single search is not the tool for it.
 
 ## L2 — Read and converge
 
@@ -34,6 +35,7 @@ Throughout: dispatch through Bash with the mechanics in the `delegation-mechanic
 3. **Convergence is the stop signal:** when independent searches return the same files and the same answers, you have converged. Stop gathering and start deciding. Another pass adds latency, not knowledge.
 4. Do not re-run a search that already returned.
 5. Record the result in the plan's **Target files** and the decisions you had to make to reconcile.
+6. **External sources that disagree** are reconciled here, and not by reading harder: find the variable the two differ on (version, date, platform, definition). The credibility table, the reconciliation table, and the per-claim evidence table are in the `deep-research` skill — read it when a decision would rest on more than one external source.
 
 ## L3 — Decide
 
@@ -44,6 +46,7 @@ Throughout: dispatch through Bash with the mechanics in the `delegation-mechanic
 3. **Produce the plan** (dispatch a `plan-architect` for anything beyond a one-step change) at `./.miniouto/plans/<kebab-case-name>.md`: goal, scope in / out, constraints, target files, ordered steps, decisions, verification commands, definition of done, blocked-stop condition, checkpoint schedule.
 4. **For a decision that will be questioned later**, write an ADR in `.miniouto/docs/decisions/` (format in the `documentation-system` skill).
 5. Soft blocks — naming, structure, library choice, API shape — are yours to decide and to document. Log each in the plan's decisions.
+6. **When the decision is an upgrade or migration** — a dependency's major version, a framework, a runtime, an internal API with many call sites — research the change set through `deep-research` (what changed, in which release, whether it reaches this project), then write the plan's steps as the **stages** the `migration-upgrade` skill defines: current state, change set, blast radius, one verified and revertible stage at a time, the lockfile with the bump, a rollback plan written before Stage 1. Read both before the plan names a target version.
 
 ## L4 — Build
 
@@ -56,6 +59,7 @@ Throughout: dispatch through Bash with the mechanics in the `delegation-mechanic
 2. **Write the briefs** with the `delegation-mechanics` skill. Each carries: the exact change, the pattern to mimic (`file:line`), the tests to add, the verification commands, and the paths it must not touch. Name the `implementation-craft` skill in CONTEXT.
 3. **Each editor works in the worktree** and returns its own verified result.
 4. **On return**, read each result and its diff. You integrate and synthesize those results — you may fix an integration seam the editors could not see, but you do not silently re-implement a slice you delegated. A slice that came back wrong is re-briefed, or explicitly taken over and reported as taken over.
+5. **When a brief rests on an unobserved assumption** — a library default, a runtime behavior, whether two components compose — name the `experimentation` skill in it, so the editor proves the assumption in isolation (under `/tmp`, with a control and a pass criterion written first) **before** it edits and reports the observation alongside its result. **When a bug surfaces** in the build or the checks that follow — a failure whose cause is not yet known — the re-brief names the `debugging` skill: the editor reproduces narrowly, verifies one hypothesis before editing, fixes one thing, and proves both the repro and the absence of regressions, escalating to a `deep-thinker` after two failed attempts.
 5. **Share a seam between two sites** (a shared interface, a type both import)? Assign the seam to exactly one editor and sequence the dependent site after it.
 
 ## L5 — Challenge
@@ -96,6 +100,8 @@ Throughout: dispatch through Bash with the mechanics in the `delegation-mechanic
 5. **Running the primary validation yourself without delegating is a bypass** and must be justified by the trivial exception. A parent smoke check to confirm a returned claim is additional verification, not a substitute for delegated validation.
 6. **Exercise the real surface** (`verification` skill, §3): a CLI change → invoke the CLI; an HTTP endpoint → `curl` it; a library function → run a small driver; a TUI → drive it. Build/lint/typecheck are necessary, not sufficient.
 7. **If validation fails, go back to L4** with the failure context (the error, the file:line, the hypothesis — `verification` §4). Do not loop L5+ until the editor output is actually correct.
+8. **When the cause of a failure is unknown**, that failure context is the input to the `debugging` skill — name it in the L4 re-brief, so the editor reproduces narrowly and verifies one hypothesis before it edits.
+9. **A performance criterion** — a latency or throughput number in the plan's definition of done — is validated by the `performance-analysis` skill: re-measure with the identical command and compare against the baseline's recorded σ. A pass/fail check cannot settle a number.
 
 ## L7 — Falsify
 

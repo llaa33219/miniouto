@@ -26,12 +26,12 @@ src/miniouto/default_style/skills/<style>/<skill>/SKILL.md   # source — packag
 ~/.miniouto/skills/                                          # seed target — UNDER ~/.miniouto/
 ├── default-skills/skills/<skill>/SKILL.md                   # 2 skills
 ├── coding-skills/skills/<skill>/SKILL.md                    # 1
-├── coding-work-skills/skills/<skill>/SKILL.md               # 13
-├── coding-pro-skills/skills/<skill>/SKILL.md                # 11
-└── coding-ultra-skills/skills/<skill>/SKILL.md              # 23
+├── coding-work-skills/skills/<skill>/SKILL.md               # 18
+├── coding-pro-skills/skills/<skill>/SKILL.md                # 16
+└── coding-ultra-skills/skills/<skill>/SKILL.md              # 28
 ```
 
-50 skills in total. They are **not discovered by default**: `{skills}` (the two default roots) does not list them. A style opts in by naming the root, and each bundled style lists its own root as the FIRST entry of its `{skills:…}` token:
+65 skills in total. They are **not discovered by default**: `{skills}` (the two default roots) does not list them. A style opts in by naming the root, and each bundled style lists its own root as the FIRST entry of its `{skills:…}` token:
 
 ```
 {skills:~/.miniouto/skills/<style>-skills/skills,./skills,./.agents/skills,~/.agents/skills}

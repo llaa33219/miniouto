@@ -92,6 +92,15 @@
   최종 LLM 호출 직전 BEFORE_LLM_CALL이 드레인 → 같은 턴에 붙음. 깨우려면 턴 밖 주체
   (nohup/--bg 자식/cron)에 insert 위임해야 함. 부모가 coreouto agent.py 루프로 재확인.
   토큰 의존: 스킬은 확장 안 됨, {this_session} 리터럴+본문에서 복사 명시(§9.4). 136 passed.
+- [x] M13 git-commit-craft(0288b4+부모): 커밋 실행 절차 스킬 3개 style 228줄. 하드블록 본문 유지+트리거.
+  문서 수치 47→50 갱신. 커밋 569b491.
+- [ ] M14 작업 스킬 5개 신규(사용자 요청): deep-research/experimentation/debugging/performance-analysis/migration-upgrade.
+  coding-work(558899) 완료·검증됨(633줄, 번들 18개, 쓰레기 복구 확인, 보호 섹션 byte-identical).
+  coding-pro(a3019a) 완료·검증됨(723줄, 번들 16개, 커맨드 실측, 보호 섹션 byte-identical).
+  coding-ultra(b31a99) 완료·검증됨(916줄, 번들 28개, 레이어 트리거, 커맨드 실측·오류 수정).
+  부모가 ultra/debugging bare git stash 경고 문구 수정. 총 65개 번들(work 18/pro 16/ultra 28/coding 1/default 2).
+  문서 수치 부모 일괄 갱신 완료(65개, 784714B/11055줄). 202 passed, ruff clean, 삭제 0줄.
+  전체 스위트 최종 실행 중(/tmp/full-suite-skills3.log). 커밋 대기.
 
 ## Verification
 - uv run pytest (전체), uvx ruff check src/ tests/

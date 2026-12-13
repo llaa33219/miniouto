@@ -196,7 +196,7 @@ so the catalog names three families in root order — the **bundled** root, the 
 | `coding-pro.md` | 37881 → 37534 | **−347** (−0.9%) | 10 skills · 136 649 B (133 KiB) · 1878 lines |
 | `coding-ultra.md` | 68809 → 62164 | **−6645** (−9.7%) | 22 skills · 212 338 B (207 KiB) · 3079 lines |
 
-Read this honestly: the per-turn prompt did **not** get uniformly shorter. `coding.md` and `coding-work.md` **grew**, because the triggers naming the skills are longer than the text they replaced (and every `{skills:…}` now also injects the bundle's catalog lines — the `name`+`description` of each bundled skill, about 0.4 KB for `coding`, 0.8 KB for `default`, 3.2 KB for `coding-work`, 4.6 KB for `coding-pro`, 9.0 KB for `coding-ultra`). `coding-pro.md` shrank only slightly because ~84% of it is on the keep list. The real gain is the other column: **50 skills — 598 998 bytes (584 KiB) of SKILL.md, 8750 lines — are now read only when a task calls for them** instead of being either absent (the bodies never held this much detail) or paid for on every turn. `coding-work.md`'s line count did drop 425 → 370 and `coding-ultra.md`'s 733 → 538.
+Read this honestly: the per-turn prompt did **not** get uniformly shorter. `coding.md` and `coding-work.md` **grew**, because the triggers naming the skills are longer than the text they replaced (and every `{skills:…}` now also injects the bundle's catalog lines — the `name`+`description` of each bundled skill, about 0.4 KB for `coding`, 0.8 KB for `default`, 3.2 KB for `coding-work`, 4.6 KB for `coding-pro`, 9.0 KB for `coding-ultra`). `coding-pro.md` shrank only slightly because ~84% of it is on the keep list. The real gain is the other column: **65 skills — 784 714 bytes (766 KiB) of SKILL.md, 11055 lines — are now read only when a task calls for them** instead of being either absent (the bodies never held this much detail) or paid for on every turn. `coding-work.md`'s line count did drop 425 → 370 and `coding-ultra.md`'s 733 → 538.
 
 **SKILL.md format (bundled).** Each is `frontmatter + markdown`:
 
@@ -209,7 +209,7 @@ description: Read this when you actually delegate — …  # ONE line; states WH
 # Body — the procedure, in as much detail as the task needs
 ```
 
-Only `name` and `description` are used. The catalog renders exactly those two (`- <name>: <description>`), which is why the description is written as a trigger ("Read this before…", "Read at the start of every editor run…") rather than a summary of contents. All 50 bundled skills conform: `name` equals the directory name and the description is a single line.
+Only `name` and `description` are used. The catalog renders exactly those two (`- <name>: <description>`), which is why the description is written as a trigger ("Read this before…", "Read at the start of every editor run…") rather than a summary of contents. All 65 bundled skills conform: `name` equals the directory name and the description is a single line.
 
 ### `default.md` — minimal fallback
 

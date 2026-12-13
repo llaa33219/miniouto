@@ -282,3 +282,4 @@ Citation rules:
 | Engine returned 202/429/403, a captcha, or irrelevant results | Blocked or substituted. Record it; move up the route list or to another engine. Never "no results found". |
 | JS-only page | Markdown source → API → proxy/cache → Computer with a throwaway profile → report unverified. |
 | Will code depend on this claim? | Cross-verify: executed behavior + a second independent source. |
+| The question needs many sources reconciled into one conclusion, not one lookup | Read the `deep-research` skill: sub-question decomposition, source diversification and credibility scoring, conflict resolution, and a cited synthesis report. |

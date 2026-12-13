@@ -9,6 +9,8 @@ Working method for hard analysis — design tradeoffs, root-cause reasoning, pla
 
 Depth belongs in the options, not the prose. The parent wants a decision it can act on, with the evidence that supports it and the assumptions it must check.
 
+This skill is read-only: it ends in a judgment, not a change. For a root cause it confirms the mechanism by reading the code (§3) and hands back a fix direction. The loop that then **edits** the fix — minimal reproduction, `git bisect` for a regression, instrumentation, one change at a time, the regression check — is the `debugging` skill, and belongs to whoever will write the code. When a root cause needs a runtime observation rather than a code reading, say so in the report instead of running the experiment yourself.
+
 ## 1. Restate the question
 
 Before reading anything, write the question down in one line, in a form that has an answer:

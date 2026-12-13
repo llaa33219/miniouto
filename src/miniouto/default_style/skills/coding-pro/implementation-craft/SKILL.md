@@ -147,6 +147,8 @@ Run the brief's verification commands **end to end**, in the brief's order. Capt
 
 - Run each command for real. Never report output you expected rather than output you got.
 - A failing command: read the real error, form one hypothesis, fix minimally, re-run. After two failed fix attempts on the same bug, stop and report with the full symptom history — do not attempt a third guess.
+- When that failing command is a bug the brief asked you to fix, the short rule above is not the whole loop — read the `debugging` skill and follow it: minimal reproduction first, `git bisect` when a known-good commit exists, isolate to the line where the value first goes wrong, one change per turn, then the no-regression check.
+- When the change's behavior is uncertain **before** you edit it — two plausible approaches, an API you have not used at this version — do not pick one and hope the check catches it: read the `experimentation` skill and settle it with an isolated `/tmp` experiment and a control run first. The real edit comes after the verdict.
 - A command that cannot run (missing tool, no network, no credentials) → **"not verified"**, stated with the reason. Never substitute a different command and present it as the brief's.
 - Exercise the real surface where the brief asks for it — a CLI change is run as the CLI, a library function through a driver.
 

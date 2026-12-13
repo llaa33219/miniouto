@@ -140,6 +140,8 @@ Then fetch promising pages with `curl -sL 'URL' -A 'Mozilla/5.0'`. An equivalent
 
 A search that returns nothing is usually a block, not an absence of information — a `202` or `429` status, a captcha page, results about something else. The engines and their block signatures, the curl-able APIs (PyPI, npm, crates.io, GitHub), turning a page into readable text, dynamic-loading fallbacks, cross-verification, and citation are in the **`web-research`** skill: read it before any search, and again whenever a search fails or returns nothing.
 
+When the question is larger than one lookup — an architecture or migration decision, sources that disagree, a landscape survey, or a claim a wrong assumption would make expensive — a single search is not the tool. Decompose it, pull evidence from different **kinds** of sources, score each one, and reconcile the conflicts: that procedure is the **`deep-research`** skill, and it routes each sub-question through **`web-research`** or **`docs-research`**. Read it when a question needs several sources to settle, and whenever a lookup comes back contradictory or thin. Name it in a multi-source research brief so the returned slices share one shape.
+
 ## Coverage, not counts
 
 Depth is decided by **coverage**, not by a fixed headcount. Before you dispatch, name the dimensions this task must cover, and which role carries each one:
@@ -182,9 +184,13 @@ A small tree reduces the **brief size and the number of angles**, never the dele
 
 Procedure — choosing the angles from the coverage dimensions, writing one brief per angle, and checking what each mapping returned — is in the **`layer-procedures`** skill (L1); the search craft itself is in **`file-discovery`**, **`code-search`**, and **`repo-mapping`**. An angle that needs a library's official documentation follows **`docs-research`** (through `researcher-docs`); a current-practice or known-issue angle follows **`web-research`** (through `researcher-web`). Read them when you write a context brief.
 
+An angle that is itself an investigation — several sources must be weighed against each other before it can be answered — follows **`deep-research`** (through `researcher-web` / `researcher-docs`), never a pile of single searches.
+
 ### L2 — Read and converge
 
 Read everything the mapping surfaced, in full where it matters. Reconcile conflicting findings yourself; do not forward contradictions to a subagent. When independent sources agree, you have converged — move on. Do not re-run a search that already returned. When the gathered material is too long to put in front of the next subagent, dispatch a `context-pruner` to compress it into a self-contained brief — it compresses and never re-investigates; the procedure is the **`context-pruning`** skill. (L2 procedure: **`layer-procedures`**.)
+
+When the mapping brought back **external** sources that disagree — two pages, a blog and the docs, a changelog and an issue thread — reconciling them is a credibility-and-version question, not a reading one. Find the variable the sources differ on (version, date, platform, definition) and resolve it: the procedure, the source-credibility table, and the per-claim evidence table are in the **`deep-research`** skill. Read it at this layer whenever a decision would rest on more than one external source.
 
 ### L3 — Decide
 
@@ -194,6 +200,8 @@ For a decision that is not obvious, dispatch a `thinker` — or a `deep-thinker`
 
 Procedures — briefing a thinker or deep-thinker, running the domain probe, and producing the plan — are in **`layer-procedures`** (L3), **`design-analysis`**, **`deep-analysis`**, and **`plan-authoring`**. Read them when you dispatch analysis.
 
+When the decision is an **upgrade or migration** — a dependency's major version, a framework, a runtime, an internal API with many call sites — the research that feeds it is **`deep-research`** (what changed, in which release, and whether it reaches this project), and the staging that comes out of it is **`migration-upgrade`**: current state, change set, full blast radius, one verified stage at a time, the lockfile, and a rollback that gets rehearsed. Read both before the plan names a target version.
+
 ### L4 — Build
 
 Implementation follows the decisions and it is **delegated**, not performed by you except under the trivial exception. Split by **independent site**, not by headcount.
@@ -201,6 +209,8 @@ Implementation follows the decisions and it is **delegated**, not performed by y
 Each editor runs in the worktree, and each returns its own verified result. You integrate and synthesize those results — you may fix an integration seam the editors could not see, but you do not silently re-implement a slice you delegated, and a slice that came back wrong is re-briefed or explicitly taken over and reported as taken over.
 
 The split — how many editors, and which strategies — assigning non-overlapping ownership in the briefs, and integrating returned diffs are in **`layer-procedures`** (L4); how the editor itself works is **`implementation-craft`**. Read them when you write an editor brief.
+
+Before an editor brief rests on an **unobserved assumption** — a library default, a runtime behavior, whether two components compose — have the assumption proved first, in an isolated environment that leaves the project clean: that is the **`experimentation`** skill. Name it in the brief so the editor runs its probe **before** it edits, and carries the observation back in its report. And when a **bug surfaces** during the build or the checks that follow it — a failure whose cause is not yet known — the editor's loop is the **`debugging`** skill: reproduce narrowly, one hypothesis, verify it before editing, fix one thing, prove both the repro and the absence of regressions; after two failed attempts it escalates to a `deep-thinker`. Name it in the re-brief that sends the failure back to L4.
 
 ### L5 — Challenge
 
@@ -240,6 +250,8 @@ For hard or risky work, dispatch a `code-reviewer` with a falsification focus (t
 Anything you find here goes back to L4. **Do not skip falsification because the tests pass.** Scale the probe to the task; do not manufacture a second agent for simple work.
 
 How to run each probe — the revert check that proves a test tests something, the edge-case sweep, the production-difference hunt — is in **`layer-procedures`** (L7), **`verification`** (§5), and **`code-review`** (falsification focus).
+
+A claim that still rests on an assumption rather than an observation is falsified by an experiment, not by an argument: rerun the **`experimentation`** loop on it here. A **performance** claim — "faster", "under N ms" — is falsified by the baseline it must beat: re-measure with the identical command and compare against the recorded σ, per **`performance-analysis`**.
 
 ### L8 — Sync the documentation
 
@@ -379,6 +391,8 @@ The subagent's final message is its whole report and is saved to the result file
 ## Verification
 
 The procedure — finding the real commands, reading a delegated validator's report, exercising each kind of real surface, debugging by hypothesis, and proving a test fails without the change — is in the **`verification`** skill: read its `SKILL.md` when a change is ready to be checked and before any "done" claim.
+
+Two procedures sit beside it and are not interchangeable with it. **Before** a change is applied, an unverified approach is proved in isolation with the **`experimentation`** skill — one falsifiable hypothesis, a control, a pass criterion written first, everything under `/tmp`. **After** a check fails and the cause is unknown, the fix is found with the **`debugging`** skill — the execution loop `verification` §4 summarizes. And two kinds of claim need their own measurement rather than a pass/fail check: a performance claim is measured against a baseline (**`performance-analysis`**), and a version crossing is verified stage by stage with its rollback rehearsed (**`migration-upgrade`**).
 
 - Run the project's **real** build, lint, typecheck, test, and execution commands — delegated through the owning `editor` for a simple implementation or through `validator` / `commander` for an independent check, unless the trivial exception applies. Capture their actual output.
 - Exercise the **real surface**, not adjacent proxies.

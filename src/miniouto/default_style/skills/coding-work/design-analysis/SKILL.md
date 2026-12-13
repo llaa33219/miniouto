@@ -70,6 +70,8 @@ Rules:
 
 ## 5. Root-cause reasoning (for a debugging brief)
 
+This section is analysis — reasoning over files, read-only. The loop of reproducing the bug, instrumenting it, editing a fix, and confirming it is the `debugging` skill, and it belongs to the role that can edit. When your recommendation names a cause, name the cheapest observation that would confirm it, so that role can start there.
+
 Work backwards from the symptom to the mechanism:
 
 1. **Pin the symptom** — the exact error line, the input, the first time it appears (`git log`/`git bisect` are the parent's to run; you read the history).

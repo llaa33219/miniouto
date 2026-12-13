@@ -84,6 +84,8 @@ When a check fails:
 - **A flaky test** → run it in isolation three times and count. There is no repeat flag to lean on: `--count` / `-count` belong to the `pytest-repeat` plugin, which is not a dependency of this project or of most projects, and without it pytest exits 4 (`usage error`). Use a shell loop instead: `f=0; for i in 1 2 3; do uv run pytest tests/test_x.py::test_name -q -p no:randomly >/dev/null 2>&1 || f=$((f+1)); done; echo "failed=$f of 3"`. Report it as flaky with the pass/fail counts; never report a flaky pass as a pass.
 - **An environment failure** (missing tool, port in use, permission) → fix the environment or report the blocker; do not patch the code around the environment.
 
+This section states the rule; the **`debugging`** skill is the expanded loop for a failure whose cause is unknown — reproducing narrowly, verifying the hypothesis with an observation before any edit, isolating by `git bisect run` or by halves when the location is unknown, fixing one thing, and proving both the repro and the absence of regressions. Read it before editing a failure that is not yet understood. Two neighbors are not the same thing: **`experimentation`** proves an approach **before** it is applied; `debugging` finds why something that is already applied does not work.
+
 ## 5. Prove the tests test something
 
 A test that would pass without the change is a failed test. Check it mechanically:

@@ -240,6 +240,8 @@ Work down this ladder:
 - **When sources disagree:** prefer the primary over the secondary, the newer over the older *for the version in question*, and the one that quotes the source artifact (the commit, the spec line). State the disagreement in the report with both citations.
 - **Stop when the sources agree.** Another pass adds latency, not knowledge.
 
+This skill answers one question with fetched pages. When the question outgrows that — comparing tools or architectures, a multi-version migration, sources that stay in conflict after this ladder, a high-blast-radius decision — the triage, decomposition, source-tier scoring, and evidence-cited synthesis are in the `deep-research` skill; read it there rather than stretching a single lookup. Deep research uses this skill for every search and fetch.
+
 ## 8. Cite and report
 
 Every external claim in the report carries its source:

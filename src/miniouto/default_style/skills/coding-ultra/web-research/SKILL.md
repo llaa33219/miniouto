@@ -293,3 +293,7 @@ Quote sparingly and exactly, from the extracted text. Paraphrase with a link whe
 6. Cross-verify the load-bearing claims and date the sources (§7).
 7. Report: the answer, the version context, the sources with dates, fact vs practice, what is unverified, every fetch failure verbatim (§8).
 8. Stop when the sources converge. Another search adds latency, not knowledge.
+
+## 10. When one lookup is not enough
+
+This skill fetches one answer to one question. When the question is an **investigation** — several sources must be weighed against each other, sources disagree, a version or a platform makes two pages say different things, or the answer has to hold up under a wrong-assumption cost — the orchestration belongs to the **`deep-research`** skill: it decomposes the question, routes each sub-question back here or to **`docs-research`**, scores every source, and reconciles the conflicts into a per-claim evidence table. Read it when a lookup comes back contradictory or thin, or when a brief asks for a comparison, a migration risk, or a landscape survey. Nothing in this file is repeated there — the engines, the block signatures, the parsers, and the citation rules stay here and apply unchanged.
