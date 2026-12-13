@@ -4,6 +4,11 @@ prompt layers.
 The harness no longer prepends a cwd preamble or a skill catalog — a style
 body places both itself, so it also decides WHICH skill roots the model is
 told about (`{skills:~/.claude/skills}`, or the default pair, or none at all).
+The current style's BUNDLED root (`STYLE_SKILLS_DIR/<style>-skills/skills`)
+always leads that list, so a body writes `{skills}` and never hardcodes its
+own bundle path. The catalog renders in three sections — Style, Project,
+Global, in that precedence order — each header naming its roots once and each
+entry carrying only `- <name>: <description>`.
 `{file:path}` embeds a file's CURRENT content, and the pass that expands it
 runs FIRST — behind a per-call placeholder no later pass can match, so
 untrusted catalog/description text can never smuggle a `{file:...}` into the
@@ -32,6 +37,7 @@ import pytest
 
 from miniouto.core import context, reasoning
 from miniouto.core import runtime as rt
+from miniouto.storage import paths as storage_paths
 from miniouto.storage import providers as provider_store
 from miniouto.storage import skills as skill_store
 from miniouto.storage import styles as style_store
@@ -124,13 +130,15 @@ def test_the_bare_token_lists_the_local_root_then_the_global_one(
     # When: the bare token is expanded
     expanded = _expand("{skills}")
 
-    # Then: both roots are catalogued, local first, each entry naming its root
+    # Then: both roots are catalogued under their own section header, project
+    # first, and each entry is a bare `- <name>: <description>` — the path
+    # lives in the section header, never on the entry line
     assert expanded.startswith("# Available Skills")
-    assert f"{local}/<name>/" in expanded
-    assert f"{global_root}/<name>/" in expanded
+    assert f"## Project skills (this project's own skills) — {local}/<name>/" in expanded
+    assert f"## Global skills (installed for every project) — {global_root}/<name>/" in expanded
     assert _entries(expanded) == [
-        f"- alpha: do the alpha thing  ({local})",
-        f"- beta: do the beta thing  ({global_root})",
+        "- alpha: do the alpha thing",
+        "- beta: do the beta thing",
     ]
     # ...and never the bodies
     assert "body" not in expanded
@@ -146,9 +154,11 @@ def test_the_default_token_skips_a_missing_local_root(
     # When: the bare token is expanded
     expanded = _expand("{skills}")
 
-    # Then: the global root still renders, alone and without an origin suffix
+    # Then: the global root still renders, alone — its section is the only one,
+    # the entry carries no path, and the missing project root is never named
     assert "- alpha: the alpha thing" in expanded
-    assert f"({global_root})" not in expanded
+    assert f"## Global skills (installed for every project) — {global_root}/<name>/" in expanded
+    assert "## Project skills" not in expanded
     assert str(local) not in expanded
 
 
@@ -161,12 +171,16 @@ def test_the_default_token_lists_a_name_installed_in_both_roots(
     _skill(global_root, "shared", "the global copy")
 
     # When: the bare token is expanded
-    entries = _entries(_expand("{skills}"))
+    expanded = _expand("{skills}")
+    entries = _entries(expanded)
 
-    # Then: both copies are listed, each naming the root it came from
-    assert len(entries) == 2
-    assert local.as_posix() in entries[0] and "the local copy" in entries[0]
-    assert global_root.as_posix() in entries[1] and "the global copy" in entries[1]
+    # Then: both copies are listed as bare entries — the project copy in the
+    # Project section, the global copy in the Global section — and each
+    # section header names the root its copy came from
+    assert entries == ["- shared: the local copy", "- shared: the global copy"]
+    project, global_ = expanded.split("## ")[1:]
+    assert project.startswith("Project skills") and local.as_posix() in project
+    assert global_.startswith("Global skills") and global_root.as_posix() in global_
 
 
 def test_an_empty_argument_is_the_default_roots(
@@ -284,10 +298,13 @@ def test_a_merged_entry_names_the_root_it_came_from(tmp_path: Path) -> None:
     expanded = _expand(f"{{skills:{first},{second}}}")
     lines = [line for line in expanded.splitlines() if line.startswith("- ")]
 
-    # Then: both copies are listed, each naming its own distinct path
-    assert len(lines) == 2
-    assert any(first.as_posix() in line and "the first copy" in line for line in lines)
-    assert any(second.as_posix() in line and "the second copy" in line for line in lines)
+    # Then: both copies are listed in root order as bare entries, and the one
+    # section header they share (both roots are outside the invocation
+    # directory, so both are Global) names each root they came from
+    assert lines == ["- shared: the first copy", "- shared: the second copy"]
+    header = expanded.splitlines()[6]
+    assert header.startswith("## Global skills (installed for every project) — ")
+    assert f"{first}/<name>/" in header and f"{second}/<name>/" in header
 
 
 def test_a_single_root_entry_carries_no_origin_suffix(tmp_path: Path) -> None:
@@ -342,6 +359,294 @@ def test_every_root_missing_expands_to_the_empty_string(tmp_path: Path) -> None:
 
     # Then: nothing is inserted where the token stood
     assert expanded == ""
+
+
+# ── the bundled root: every `{skills...}` of a style leads with its own bundle ─
+
+
+def _bundled_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Point STYLE_SKILLS_DIR at a tmp home; return the `<home>/skills` root."""
+
+    style_skills = tmp_path / "home" / "skills"
+    monkeypatch.setattr(storage_paths, "STYLE_SKILLS_DIR", style_skills)
+    return style_skills
+
+
+def _expand_as(text: str, style: str) -> str:
+    return rt.expand_prompt_tokens(text, session=SESSION, style=style)
+
+
+def _sections(expanded: str) -> list[str]:
+    """The section headers of a catalog, in render order."""
+
+    return [line for line in expanded.splitlines() if line.startswith("## ")]
+
+
+def test_the_bare_token_leads_with_the_current_styles_bundle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Given: a `probe` bundle on disk, and nothing in the default roots
+    style_skills = _bundled_home(monkeypatch, tmp_path)
+    bundle = style_skills / "probe-skills" / "skills"
+    _skill(bundle, "probe-method", "the probe way")
+    _local_and_global(monkeypatch, tmp_path)
+
+    # When: the bare token is expanded for that style
+    expanded = _expand("{skills}")
+
+    # Then: the bundle is catalogued — the body never named its path
+    assert _entries(expanded) == ["- probe-method: the probe way"]
+    assert _sections(expanded) == [
+        f"## Style skills (this style's bundled working methods — read these first)"
+        f" — {bundle}/<name>/"
+    ]
+
+
+def test_an_explicit_root_list_also_leads_with_the_bundle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Given: a bundle plus a project skill, and a body naming ONLY the project root
+    style_skills = _bundled_home(monkeypatch, tmp_path)
+    _skill(style_skills / "probe-skills" / "skills", "probe-method", "the probe way")
+    local, _ = _local_and_global(monkeypatch, tmp_path)
+    _skill(local, "alpha", "the alpha thing")
+
+    # When: the body lists the project root alone
+    expanded = _expand_as("{skills:./skills}", "probe")
+
+    # Then: the bundle still leads — the Style section precedes the Project one
+    assert _entries(expanded) == ["- probe-method: the probe way", "- alpha: the alpha thing"]
+    assert [s.split(" (")[0] for s in _sections(expanded)] == ["## Style skills", "## Project skills"]
+
+
+def test_each_style_sees_its_own_bundle_and_the_cache_keeps_them_apart(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Given: two styles, each with a differently-named skill in its own bundle
+    style_skills = _bundled_home(monkeypatch, tmp_path)
+    _skill(style_skills / "one-skills" / "skills", "only-in-one", "the one way")
+    _skill(style_skills / "two-skills" / "skills", "only-in-two", "the two way")
+    _local_and_global(monkeypatch, tmp_path)
+
+    # When: the same bare token is expanded once per style
+    one = _expand_as("{skills}", "one")
+    two = _expand_as("{skills}", "two")
+
+    # Then: each catalog carries its own bundle's skill and not the other's...
+    assert _entries(one) == ["- only-in-one: the one way"]
+    assert _entries(two) == ["- only-in-two: the two way"]
+    # ...and the cache is keyed on the resolved roots, so the two bundles never
+    # share a slot (a second hit under the other style must not serve the first)
+    assert set(rt._SKILLS_RENDER_CACHE) == {
+        (style_skills / "one-skills" / "skills", *skill_store.default_roots(rt.INVOCATION_CWD)),
+        (style_skills / "two-skills" / "skills", *skill_store.default_roots(rt.INVOCATION_CWD)),
+    }
+
+
+def test_the_bundle_root_follows_style_skills_dir_wherever_it_points(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Given: a `probe` bundle seeded under one home
+    first_home = _bundled_home(monkeypatch, tmp_path)
+    _skill(first_home / "probe-skills" / "skills", "probe-method", "the probe way")
+    _local_and_global(monkeypatch, tmp_path)
+    first = _expand("{skills}")
+
+    # When: MINIOUTO_HOME moves and the bundle is seeded under the new root too
+    moved = tmp_path / "moved-home" / "skills"
+    _skill(moved / "probe-skills" / "skills", "probe-method", "the probe way")
+    monkeypatch.setattr(storage_paths, "STYLE_SKILLS_DIR", moved)
+    rt.clear_token_render_caches()
+    second = _expand("{skills}")
+
+    # Then: both renders name the bundle where it lives NOW — never the path
+    # of the home it was first seen under, and never a stale cached render
+    assert f"{first_home}/probe-skills/skills/<name>/" in first
+    assert str(moved) not in first
+    assert f"{moved}/probe-skills/skills/<name>/" in second
+    assert str(first_home) not in second
+
+
+def test_a_style_without_a_bundle_adds_no_bundle_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Given: a bundle for `other`, but the body belongs to `probe`
+    style_skills = _bundled_home(monkeypatch, tmp_path)
+    _skill(style_skills / "other-skills" / "skills", "other-method", "the other way")
+    local, _ = _local_and_global(monkeypatch, tmp_path)
+    _skill(local, "alpha", "the alpha thing")
+
+    # When: `probe` expands the bare token
+    expanded = _expand("{skills}")
+
+    # Then: no Style section, no other style's skills — exactly the default roots
+    assert _sections(expanded) == [f"## Project skills (this project's own skills) — {local}/<name>/"]
+    assert _entries(expanded) == ["- alpha: the alpha thing"]
+    assert "other-method" not in expanded
+
+
+def test_an_empty_style_adds_no_bundle_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Given: a `probe` bundle exists, but the expansion carries an empty style
+    _bundled_home(monkeypatch, tmp_path)
+    local, _ = _local_and_global(monkeypatch, tmp_path)
+    _skill(local, "alpha", "the alpha thing")
+
+    # When: the token is expanded with style=""
+    expanded = _expand_as("{skills}", "")
+
+    # Then: only the project root is catalogued
+    assert _sections(expanded) == [f"## Project skills (this project's own skills) — {local}/<name>/"]
+    assert _entries(expanded) == ["- alpha: the alpha thing"]
+
+
+def test_a_body_that_already_names_the_bundle_root_does_not_get_it_twice(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Given: a bundle, and a body listing that very root explicitly
+    style_skills = _bundled_home(monkeypatch, tmp_path)
+    bundle = style_skills / "probe-skills" / "skills"
+    _skill(bundle, "probe-method", "the probe way")
+    _local_and_global(monkeypatch, tmp_path)
+
+    # When: the token names the bundle root itself
+    expanded = _expand_as(f"{{skills:{bundle}}}", "probe")
+
+    # Then: the resolved roots hold it once, so the entry is listed once
+    assert rt._resolve_skill_roots(str(bundle), "probe") == [bundle]
+    assert _entries(expanded) == ["- probe-method: the probe way"]
+
+
+# ── the catalog's three sections ─────────────────────────────────────────────
+
+
+def test_the_catalog_splits_into_style_project_and_global_in_that_order(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Given: one skill in each kind of root, plus a second project root
+    style_skills = _bundled_home(monkeypatch, tmp_path)
+    bundle = style_skills / "probe-skills" / "skills"
+    _skill(bundle, "style-only", "the style way")
+    local, global_root = _local_and_global(monkeypatch, tmp_path)
+    _skill(local, "project-only", "the project way")
+    agents = local.parent / ".agents" / "skills"
+    _skill(agents, "agents-only", "also the project")
+    _skill(global_root, "global-only", "the general way")
+
+    # When: every root is named, with the project roots AFTER the global one
+    expanded = _expand_as(f"{{skills:{global_root},{agents},{local}}}", "probe")
+
+    # Then: the sections are Style → Project → Global regardless of list order
+    assert [s.split(" (")[0] for s in _sections(expanded)] == [
+        "## Style skills",
+        "## Project skills",
+        "## Global skills",
+    ]
+    assert _entries(expanded) == [
+        "- style-only: the style way",
+        "- agents-only: also the project",
+        "- project-only: the project way",
+        "- global-only: the general way",
+    ]
+
+
+def test_section_headers_name_their_roots_once_and_entries_carry_no_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Given: two project roots (so the header must name both) and a global one
+    style_skills = _bundled_home(monkeypatch, tmp_path)
+    bundle = style_skills / "probe-skills" / "skills"
+    _skill(bundle, "style-only", "the style way")
+    local, global_root = _local_and_global(monkeypatch, tmp_path)
+    _skill(local, "project-only", "the project way")
+    agents = local.parent / ".agents" / "skills"
+    _skill(agents, "agents-only", "also the project")
+    _skill(global_root, "global-only", "the general way")
+
+    # When: every root is named
+    expanded = _expand_as(f"{{skills:{local},{agents},{global_root}}}", "probe")
+
+    # Then: each header names its section's roots, joined with " or ", in
+    # root order — and every path in the catalog lives on a header line
+    assert _sections(expanded) == [
+        f"## Style skills (this style's bundled working methods — read these first)"
+        f" — {bundle}/<name>/",
+        f"## Project skills (this project's own skills) — {local}/<name>/ or {agents}/<name>/",
+        f"## Global skills (installed for every project) — {global_root}/<name>/",
+    ]
+    # ...and every ENTRY line is exactly `- <name>: <description>` — no path
+    for line in expanded.splitlines():
+        if line.startswith("- "):
+            assert line.split(": ", 1)[1] in {
+                "the style way",
+                "the project way",
+                "also the project",
+                "the general way",
+            }, line
+
+
+def test_an_empty_section_is_omitted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Given: a bundle and a project skill, but nothing global
+    style_skills = _bundled_home(monkeypatch, tmp_path)
+    _skill(style_skills / "probe-skills" / "skills", "style-only", "the style way")
+    local, _ = _local_and_global(monkeypatch, tmp_path)
+    _skill(local, "project-only", "the project way")
+
+    # When: the bare token is expanded
+    expanded = _expand("{skills}")
+
+    # Then: no Global header is rendered for a section with nothing to show
+    assert [s.split(" (")[0] for s in _sections(expanded)] == ["## Style skills", "## Project skills"]
+    assert "Global" not in expanded
+
+
+def test_a_name_in_several_sections_is_listed_once_per_section(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Given: the same name in the bundle, the project, and the global root
+    style_skills = _bundled_home(monkeypatch, tmp_path)
+    _skill(style_skills / "probe-skills" / "skills", "shared", "the style copy")
+    local, global_root = _local_and_global(monkeypatch, tmp_path)
+    _skill(local, "shared", "the project copy")
+    _skill(global_root, "shared", "the global copy")
+
+    # When: the bare token is expanded
+    expanded = _expand("{skills}")
+
+    # Then: all three copies are listed, each under its own section — the
+    # copies come from different places, so none is deduplicated away
+    assert _entries(expanded) == [
+        "- shared: the style copy",
+        "- shared: the project copy",
+        "- shared: the global copy",
+    ]
+
+
+def test_the_catalog_keeps_its_header_guidance_and_states_the_priority(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Given: a bundle skill so the Style section is present
+    style_skills = _bundled_home(monkeypatch, tmp_path)
+    _skill(style_skills / "probe-skills" / "skills", "style-only", "the style way")
+
+    # When: the catalog is rendered
+    expanded = _expand("{skills}")
+
+    # Then: the top header and the read-the-skill instruction survive, and the
+    # priority note tells the model how to resolve a duplicated name
+    assert expanded.startswith("# Available Skills\n")
+    assert "read that skill's SKILL.md" in expanded
+    assert "skill instructions take precedence over the default workflow" in expanded
+    assert (
+        "Style skills first, then project, then global. A name in several sections: "
+        "read the style copy for this style's method, the project copy for "
+        "project-specific work, the global for general."
+    ) in expanded
+    # ...and the note precedes the sections it governs
+    assert expanded.index("Style skills first") < expanded.index("## Style skills")
 
 
 # ── unknown tokens ───────────────────────────────────────────────────────────

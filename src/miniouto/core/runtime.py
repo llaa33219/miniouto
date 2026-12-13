@@ -27,6 +27,7 @@ from typing import Any
 import coreouto as co
 
 from ..paths_runtime import INVOCATION_CWD
+from ..storage import paths as storage_paths
 from ..storage import providers as provider_store
 from ..storage import session_config
 from ..storage import settings as settings_store
@@ -1189,7 +1190,7 @@ def expand_prompt_tokens(text: str, *, session: str, style: str) -> str:
         return prefix + str(len(embedded) - 1) + "\x00"
 
     text = _FILE_TOKEN.sub(_stash_file_token, text)
-    text = _SKILLS_TOKEN.sub(_replace_skills_token, text)
+    text = _SKILLS_TOKEN.sub(_replace_skills_token(style), text)
     text = text.replace("{cwd}", str(INVOCATION_CWD))
     text = text.replace("{this_session}", session).replace("{style}", style)
     if "{subagent_pm}" in text:
@@ -1328,55 +1329,122 @@ def _skills_signature(roots: tuple[Path, ...]) -> tuple | None:
     return tuple(walked)
 
 
-def _replace_skills_token(match: re.Match[str]) -> str:
-    """The catalog for the named roots, memoized on the tree's stat signature.
+def _replace_skills_token(style: str) -> Callable[[re.Match[str]], str]:
+    """A replacer for the `{skills...}` matches of one `style`'s body.
 
-    The signature walk costs a handful of stat() calls and parses no
-    SKILL.md; a match returns the stored render without touching
-    `skill_store.list_skills` at all. The `{skills...}` slot itself is
-    unchanged — same roots resolution, same render, pass order intact.
+    The style decides which bundled root leads the catalog (see
+    `_resolve_skill_roots`), so the pass builds one closure per expansion and
+    hands it to `re.sub`; the regex slot, the roots resolution, and the pass
+    order are otherwise unchanged. Inside, the catalog is memoized on the
+    tree's stat signature: the walk costs a handful of stat() calls and parses
+    no SKILL.md, so a match returns the stored render without touching
+    `skill_store.list_skills` at all.
     """
 
-    roots = _resolve_skill_roots(match.group(1))
-    key = tuple(roots)
-    signature = _skills_signature(key)
-    if signature is not None:
-        cached = _SKILLS_RENDER_CACHE.get(key)
-        if cached is not None and cached[0] == signature:
-            return cached[1]
-    render = _skills_catalog(roots)
-    if signature is not None:
-        _SKILLS_RENDER_CACHE[key] = (signature, render)
-    return render
+    def replace(match: re.Match[str]) -> str:
+        roots = _resolve_skill_roots(match.group(1), style)
+        key = tuple(roots)
+        signature = _skills_signature(key)
+        if signature is not None:
+            cached = _SKILLS_RENDER_CACHE.get(key)
+            if cached is not None and cached[0] == signature:
+                return cached[1]
+        render = _skills_catalog(roots)
+        if signature is not None:
+            _SKILLS_RENDER_CACHE[key] = (signature, render)
+        return render
+
+    return replace
 
 
-def _resolve_skill_roots(arg: str | None) -> list[Path]:
-    """The skill roots a `{skills...}` token names, in the order listed.
+def _resolve_skill_roots(arg: str | None, style: str = "") -> list[Path]:
+    """The skill roots a `{skills...}` token names, bundle first, then as listed.
 
-    An empty argument (bare `{skills}` or `{skills:}`) means the default roots
-    — the invocation directory's `./skills/` FIRST, then `~/.agents/skills/`,
-    so project-local skills take precedence in the catalog. `~` is expanded; a
-    relative path resolves against INVOCATION_CWD, so a style can point at
-    `./skills`. Duplicates are kept — a style listing the same root twice is its
-    own business.
+    The current `style`'s bundled root — `STYLE_SKILLS_DIR/<style>-skills/skills`
+    — leads the list whenever it exists on disk, so a style body writes
+    `{skills}` and never hardcodes its own bundle path (which would break the
+    moment `MINIOUTO_HOME` moves). An empty `style` or a missing bundle
+    contributes nothing. A body that already lists that root among its own
+    arguments does not get it twice.
+
+    An empty argument (bare `{skills}` or `{skills:}`) then means the default
+    roots — the invocation directory's `./skills/` FIRST, then
+    `~/.agents/skills/`, so project-local skills take precedence in the catalog.
+    `~` is expanded; a relative path resolves against INVOCATION_CWD, so a style
+    can point at `./skills`. Duplicates among the listed roots are kept — a
+    style listing the same root twice is its own business.
     """
 
     raw = [part.strip() for part in (arg or "").split(",") if part.strip()]
-    if not raw:
-        return skill_store.default_roots(INVOCATION_CWD)
-    roots = [Path(part).expanduser() for part in raw]
-    return [root if root.is_absolute() else INVOCATION_CWD / root for root in roots]
+    if raw:
+        roots = [Path(part).expanduser() for part in raw]
+        listed = [root if root.is_absolute() else INVOCATION_CWD / root for root in roots]
+    else:
+        listed = skill_store.default_roots(INVOCATION_CWD)
+    bundle = style_bundle_root(style)
+    if bundle is not None and bundle not in listed:
+        return [bundle, *listed]
+    return listed
+
+
+def style_bundle_root(style: str) -> Path | None:
+    """The bundled skills root of `style`, or `None` when `style` has no bundle.
+
+    Reads `paths.STYLE_SKILLS_DIR` at call time (the module attribute, never a
+    copy bound at import) so the root follows `MINIOUTO_HOME` wherever the
+    test harness — or a future relocation — points it.
+    """
+
+    if not style:
+        return None
+    root = storage_paths.STYLE_SKILLS_DIR / f"{style}-skills" / "skills"
+    return root if root.is_dir() else None
+
+
+# The three catalog sections, in precedence order. A root is classified by
+# WHERE it lives, not by how the token spelled it: under STYLE_SKILLS_DIR it is
+# a style bundle, under the invocation directory it is project-local, anything
+# else is global. The header carries the section's roots so the model can
+# find a skill by name; the entries carry nothing but name and description.
+_SKILL_SECTIONS: tuple[tuple[str, str, Callable[[Path], bool]], ...] = (
+    (
+        "Style skills",
+        "this style's bundled working methods — read these first",
+        lambda root: _is_under(root, storage_paths.STYLE_SKILLS_DIR),
+    ),
+    ("Project skills", "this project's own skills", lambda root: _is_under(root, INVOCATION_CWD)),
+    ("Global skills", "installed for every project", lambda root: True),
+)
+_SKILLS_PRIORITY_NOTE = (
+    "Style skills first, then project, then global. A name in several sections: "
+    "read the style copy for this style's method, the project copy for "
+    "project-specific work, the global for general."
+)
+
+
+def _is_under(path: Path, base: Path) -> bool:
+    """True when `path` is `base` itself or lies somewhere beneath it."""
+
+    try:
+        path.relative_to(base)
+    except ValueError:
+        return False
+    return True
 
 
 def _skills_catalog(roots: list[Path]) -> str:
     """Render the lazy-load skill catalog for `roots`, or "" if none exist.
 
-    Ordering is (root order as listed, then name within a root), because a
-    style listing several roots states a precedence. A root that yields
-    nothing — missing, unreadable, or no visible SKILL.md — is dropped from
-    the catalog entirely rather than advertised to the model. A name present
-    in two roots appears twice: the two entries live at distinct paths, and
-    each line names the root it came from when there is more than one.
+    The roots are split into three sections — Style, Project, Global, in that
+    precedence order — and a section with no visible skill is omitted. Each
+    section header names the section's roots once (`<root>/<name>/` holds the
+    SKILL.md); the entries are `- <name>: <description>` and nothing else, so
+    the catalog carries no per-line paths. Within a section the order is (root
+    order as listed, then name within a root), because a style listing several
+    roots states a precedence. A root that yields nothing — missing,
+    unreadable, or no visible SKILL.md — is dropped from the catalog entirely
+    rather than advertised to the model. A name present in two roots appears
+    in each section it lives in: the copies come from different places.
 
     In the token slot this render is memoized by `_replace_skills_token`'s
     stat-signature cache; rendered standalone it reads fresh every call.
@@ -1385,23 +1453,35 @@ def _skills_catalog(roots: list[Path]) -> str:
     entries = [(skill, root) for root in roots for skill in skill_store.list_skills(root)]
     if not entries:
         return ""
-    listed = list(dict.fromkeys(root for _, root in entries))
-    where = " or ".join(f"{root}/<name>/" for root in listed)
     lines = [
         "# Available Skills",
         "",
-        "The following skills are installed. Each lives in its own directory at "
-        f"{where} containing a SKILL.md with "
-        "instructions plus any supporting files it references. When a task "
-        "matches a skill's description, read that skill's SKILL.md (and the "
-        "files it references) via Bash before proceeding — skill instructions "
-        "take precedence over the default workflow.",
+        "The following skills are installed. Each lives in its own directory "
+        "(`<root>/<name>/`) containing a SKILL.md with instructions plus any "
+        "supporting files it references. When a task matches a skill's "
+        "description, read that skill's SKILL.md (and the files it "
+        "references) via Bash before proceeding — skill instructions take "
+        "precedence over the default workflow.",
+        "",
+        _SKILLS_PRIORITY_NOTE,
         "",
     ]
-    for skill, root in entries:
-        origin = f"  ({root})" if len(listed) > 1 else ""
-        lines.append(f"- {skill.name}: {skill.description}{origin}")
-    return "\n".join(lines)
+    remaining = list(dict.fromkeys(root for _, root in entries))
+    for title, subtitle, belongs in _SKILL_SECTIONS:
+        section_roots = [root for root in remaining if belongs(root)]
+        if not section_roots:
+            continue
+        section_entries = [(skill, root) for skill, root in entries if root in section_roots]
+        remaining = [root for root in remaining if root not in section_roots]
+        where = " or ".join(f"{root}/<name>/" for root in section_roots)
+        lines.append(f"## {title} ({subtitle}) — {where}")
+        lines.append("")
+        for skill, _root in section_entries:
+            lines.append(f"- {skill.name}: {skill.description}")
+        lines.append("")
+    # The trailing blank line of the last section: the token sits inside a
+    # body that supplies its own paragraph break after the catalog.
+    return "\n".join(lines).rstrip("\n")
 
 
 def _effective_subagent_pm(session: str) -> str:

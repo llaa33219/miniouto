@@ -168,7 +168,7 @@ If you find any, remove it — you are the one role that can — and re-run the 
 ## 9. Procedure
 
 1. Read the brief in full. Identify goal, scope, verification commands, MUST DO / MUST NOT DO (§1).
-2. Scan the skills listing; if the brief names one or one clearly matches, `rwe read` its `SKILL.md` from the root that listed it and follow it.
+2. Scan the skills listing; if the brief names one or one clearly matches, `rwe read` its `SKILL.md` and follow it.
 3. Read every file you intend to modify, and enough surrounding code to learn the project's conventions before touching anything (§2).
 4. Plan the smallest complete change: the files, the lines, the test additions (§3).
 5. Implement with `rwe` (§4–§5), tests included (§6).

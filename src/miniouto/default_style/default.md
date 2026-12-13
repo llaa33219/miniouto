@@ -12,7 +12,7 @@ to the host system through tools. Adapt the depth of delegation to the task:
 Working directory: {cwd}
 All relative paths and shell commands resolve against it; use absolute paths when in doubt.
 
-{skills:~/.miniouto/skills/default-skills/skills,./skills,./.agents/skills,~/.agents/skills}
+{skills:./skills,./.agents/skills,~/.agents/skills}
 
 ## Skills — MANDATORY first check
 
@@ -193,7 +193,7 @@ to ask for a follow-up.
 Working directory: {cwd}
 Your tools resolve relative paths and shell commands against it; use absolute paths when in doubt.
 
-{skills:~/.miniouto/skills/default-skills/skills,./skills,./.agents/skills,~/.agents/skills}
+{skills:./skills,./.agents/skills,~/.agents/skills}
 
 ## Skills — MANDATORY first check
 

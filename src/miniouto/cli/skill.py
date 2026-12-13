@@ -31,7 +31,7 @@ def list_cmd() -> None:
 def show(name: str) -> None:
     """Show skill content."""
 
-    skill = skill_store.get_skill(name)
+    skill = skill_store.get_skill(name, style=skill_store.current_style_name())
     if skill is None:
         console.print(f"[red]✗[/red] Skill [bold]{name}[/bold] not found.")
         raise typer.Exit(code=1)

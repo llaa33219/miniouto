@@ -78,7 +78,7 @@ src/miniouto/
 │   ├── coding-pro.md        # senior staff engineer orchestrator
 │   ├── coding-work.md        # pragmatic senior engineer orchestrator
 │   ├── coding-ultra.md      # MAX-mode execution orchestrator
-│   └── skills/              # per-style skill bundles: <style>/<skill>/SKILL.md (44 skills), seeded to ~/.miniouto/skills/
+│   └── skills/              # per-style skill bundles: <style>/<skill>/SKILL.md (65 skills), seeded to ~/.miniouto/skills/
 ├── tui/                     # EMPTY placeholder (the TUI lives in the cli/tui/ package)
 └── utils/                   # EMPTY placeholder
 ```

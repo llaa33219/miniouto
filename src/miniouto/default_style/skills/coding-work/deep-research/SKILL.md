@@ -7,7 +7,7 @@ description: Read when a question needs deep, multi-source research that decompo
 
 Working method for investigations that one lookup cannot settle: decompose the question, pull evidence from diverse primary and secondary sources, score each source's authority, resolve contradictions explicitly, and synthesize a structured, citation-backed conclusion with open gaps named.
 
-For the mechanics of running individual queries, fetching pages, checking for blocked/substitute search results, and handling JavaScript-rendered pages, follow the `web-research` skill (`~/.miniouto/skills/coding-work-skills/skills/web-research/SKILL.md`). Never invent or recall web content; every cited URL must be fetched and read.
+For the mechanics of running individual queries, fetching pages, checking for blocked/substitute search results, and handling JavaScript-rendered pages, follow the `web-research` skill. Never invent or recall web content; every cited URL must be fetched and read.
 
 ## 1. Decide: single lookup vs. deep research
 

@@ -4,6 +4,11 @@ Defaults are **project-local first, then global**: `./skills/` relative to the
 directory miniouto was invoked from, then `~/.agents/skills/` (the Anthropic
 convention). Every default lookup searches both, in that order; a named root
 looks at that root alone.
+
+Bundled per-style skills (`STYLE_SKILLS_DIR/<style>-skills/skills`) are a third
+kind of root. They are NOT part of the default roots: `list_skills()` stays
+project+global, while `get_skill()` searches them first so a name the catalog
+advertised can always be shown by name.
 """
 
 from __future__ import annotations
@@ -13,6 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..paths_runtime import INVOCATION_CWD
+from . import paths as storage_paths
+from . import settings as settings_store
 
 SKILLS_DIR = Path.home() / ".agents" / "skills"
 LOCAL_SKILLS_DIRNAME = "skills"
@@ -23,6 +30,39 @@ def default_roots(cwd: Path | None = None) -> list[Path]:
 
     base = Path(cwd) if cwd is not None else INVOCATION_CWD
     return [base / LOCAL_SKILLS_DIRNAME, SKILLS_DIR]
+
+
+def bundled_roots(style: str | None = None) -> list[Path]:
+    """Bundled per-style skill roots under `STYLE_SKILLS_DIR`.
+
+    When `style` is given, that style's `<style>-skills/skills` root comes first,
+    followed by the remaining bundled style roots in alphabetical order.
+    """
+
+    base = storage_paths.STYLE_SKILLS_DIR
+    if not base.is_dir():
+        return []
+    try:
+        entries = sorted(base.iterdir())
+    except OSError:
+        return []
+    roots: list[Path] = []
+    preferred: Path | None = None
+    if style:
+        candidate = base / f"{style}-skills" / "skills"
+        if candidate.is_dir():
+            preferred = candidate
+            roots.append(candidate)
+    for entry in entries:
+        if not entry.is_dir() or not entry.name.endswith("-skills"):
+            continue
+        skills_dir = entry / "skills"
+        if not skills_dir.is_dir():
+            continue
+        if preferred is not None and skills_dir == preferred:
+            continue
+        roots.append(skills_dir)
+    return roots
 
 
 @dataclass
@@ -54,10 +94,21 @@ def list_skills(directory: Path | None = None) -> list[Skill]:
     return found
 
 
-def get_skill(name: str) -> Skill | None:
-    """Get a skill by name, searching the default roots in order."""
+def current_style_name() -> str | None:
+    """The configured style name, or `None` when none is configured."""
 
-    for root in default_roots():
+    return settings_store.load().style or None
+
+
+def get_skill(name: str, *, style: str | None = None) -> Skill | None:
+    """Get a skill by name: bundled style roots first, then project, then global.
+
+    `style` puts that style's bundle first among the bundled roots; the other
+    bundles still follow, so a name is found even when the caller does not know
+    which style ships it.
+    """
+
+    for root in (*bundled_roots(style=style), *default_roots()):
         skill_md = root / name / "SKILL.md"
         if not skill_md.exists():
             continue
@@ -89,10 +140,10 @@ def _skills_in(root: Path) -> list[Skill]:
     return skills
 
 
-def get_skill_content(name: str) -> str | None:
+def get_skill_content(name: str, *, style: str | None = None) -> str | None:
     """Get the raw content of a skill."""
 
-    skill = get_skill(name)
+    skill = get_skill(name, style=style)
     return skill.content if skill else None
 
 

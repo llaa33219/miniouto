@@ -7,7 +7,7 @@ description: Read when testing or prototyping multiple approaches in an isolated
 
 Working method for pre-application exploration: form a falsifiable hypothesis, design a controlled reproducible test, run it in an isolated environment without polluting the repository, record measured observations, decide whether to adopt/reject/revise, and validate cleanly if promoted into real code.
 
-**How this differs from `verification`:** `experimentation` happens **before** editing project files — it compares options, probes unfamiliar APIs/tools, or tests an uncertain mechanism cheaply. `verification` (`~/.miniouto/skills/coding-work-skills/skills/verification/SKILL.md`) happens **after** editing project files — it proves the applied change passes build, lint, tests, and real-surface checks.
+**How this differs from `verification`:** `experimentation` happens **before** editing project files — it compares options, probes unfamiliar APIs/tools, or tests an uncertain mechanism cheaply. `verification` happens **after** editing project files — it proves the applied change passes build, lint, tests, and real-surface checks.
 
 ## 1. When to experiment vs. implement directly
 
