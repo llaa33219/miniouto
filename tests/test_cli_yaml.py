@@ -437,7 +437,7 @@ def test_status_emits_the_full_snapshot_schema(monkeypatch, tmp_path) -> None:
     doc = _load(result.output)
     assert list(doc) == [
         "provider", "model", "subagent", "style", "session", "storage",
-        "providers", "styles", "skills", "sessions",
+        "providers", "styles", "skills", "sessions", "owners", "wakes",
     ]
     assert doc["provider"] == "prov"
     assert doc["model"] == "m-1"

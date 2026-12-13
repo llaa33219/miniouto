@@ -11,6 +11,9 @@ SETTINGS_FILE = ROOT / "settings.toml"
 STYLE_DIR = ROOT / "style"
 STYLE_REPOS_FILE = ROOT / "style_repos.toml"
 SESSION_DIR = ROOT / "sessions"
+# Derived metadata index for fast session listing (`storage/sessions.py`);
+# session JSON files remain the source of truth and the index is rebuildable.
+SESSION_INDEX_FILE = ROOT / "sessions-index.json"
 # Result files written by a finished `miniouto chat --bg` run; the completion
 # alarm message handed to the model points here.
 SUBAGENT_RESULTS_DIR = ROOT / "subagent-results"

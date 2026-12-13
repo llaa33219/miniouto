@@ -493,6 +493,27 @@ def _caret_blocks(editor: ChatInput, width: int) -> list[tuple[int, int]]:
     return blocks
 
 
+def _reversed_cells(editor: ChatInput, width: int) -> list[tuple[int, int, str]]:
+    """Every reversed CELL in the painted band: band-relative ``(x, y, char)``.
+
+    `_caret_blocks` reports one coordinate per reversed RUN, which is all the
+    cursor tests need; a selection is a run several cells long, so the selection
+    tests read it cell by cell with this one.
+    """
+
+    cells: list[tuple[int, int, str]] = []
+    for y, line in enumerate(editor.build_lines(width, THEME)):
+        x = 0
+        for text, style in line:
+            if "REVERSED" in repr(style):
+                for char in text:
+                    cells.append((x, y, char))
+                    x += cell_len(char)
+            else:
+                x += cell_len(text)
+    return cells
+
+
 def test_the_block_cursor_is_a_reversed_span_over_the_caret() -> None:
     editor = ChatInput()
     rows = editor.build_lines(60, THEME)
@@ -542,6 +563,51 @@ def test_a_caret_on_a_soft_wrap_boundary_paints_on_the_next_row_only() -> None:
     # It lands on the row AFTER the break, which is where the next character is.
     assert blocks[0] == editor.cursor_cell(30)
     assert blocks[0][1] == 1 + 1  # padding + the second display row
+
+
+def test_up_from_the_end_of_a_middle_line_moves_the_block_with_the_caret() -> None:
+    """A caret on the END of a logical line is painted on THAT line's row.
+
+    Regression: `_caret_row` read a caret on a ``\n`` as belonging to no display
+    row and fell through to the LAST row, so on "one\ntwo\nthree" the caret at
+    the end of "two" was painted below "three". Up then moved the caret onto
+    "one" while the block stayed where it was — to the user the arrow did
+    nothing. The painted row now follows `_move_row`'s reading.
+    """
+
+    editor = ChatInput()
+    editor.insert("one\ntwo\nthree")
+    editor.cursor = len("one\ntwo")
+    rows = editor.display_rows()
+    assert editor._move_row(rows) == editor._caret_row(rows) == 1
+    assert _caret_blocks(editor, 60) == [(TEXT_X + len("two"), 2)]
+    assert editor.cursor_cell(60) == (TEXT_X + len("two"), 2)
+
+    _typed(editor, Key("Up"))
+    assert editor.cursor == len("one")
+    assert editor._caret_row(editor.display_rows()) == 0
+    # The block and the hardware cursor are on "one"'s row now, not on "two"'s.
+    assert _caret_blocks(editor, 60) == [(TEXT_X + len("one"), 1)]
+    assert editor.cursor_cell(60) == (TEXT_X + len("one"), 1)
+
+
+def test_a_wrapped_line_end_is_painted_on_its_last_row_not_the_one_below() -> None:
+    """The same rule on a line that wraps: the caret at ITS end stays on the row
+    the wrap put the line's tail on, so Down from there finishes the line instead
+    of jumping to the end of the document.
+    """
+
+    editor = ChatInput()
+    editor.insert("aaaa bbbb cccc dddd eeee\nnext")
+    editor.set_width(30)
+    rows = editor.display_rows()
+    assert rows == [(0, 19), (20, 24), (25, 29)], rows  # "eeee" wraps onto row 1
+    editor.cursor = len("aaaa bbbb cccc dddd eeee")
+    assert editor._move_row(rows) == editor._caret_row(rows) == 1
+    assert editor.cursor_cell(30) == (TEXT_X + 4, 2)  # just past "eeee"
+    # And the document end, too: the last row, not one past it.
+    editor.cursor = len(editor.text)
+    assert editor._caret_row(editor.display_rows()) == 2
 
 
 def test_the_caret_moves_and_the_text_edits() -> None:
@@ -687,6 +753,615 @@ def test_a_click_inside_the_band_places_the_caret() -> None:
     # x 6 - margin 2 - rule 1 - padding 1 == column 2
     assert editor.cursor == 2
 
+
+
+# ─── the chat input: selection and browser-grade editing ─────────────────────
+#
+# The editor's caret keys follow the browser/textarea convention: Shift extends
+# a selection from a fixed anchor, an unshifted move collapses it, and whatever
+# comes IN (typed text, a paste, Shift+Enter) replaces the selection while Enter
+# submits the prompt untouched. The display-row navigation (`move_vertical`)
+# gains the one extra step every editor has at the document's edge.
+
+
+def _typed(editor: ChatInput, *keys: Key) -> ChatInput:
+    """Feed ``keys`` through ``handle_key`` and return the editor."""
+
+    for key in keys:
+        editor.handle_key(key)
+    return editor
+
+
+def _lshift(code: str) -> Key:
+    """``Shift+code`` — the selection-extending form of a caret key."""
+
+    return Key(code, shift=True)
+
+
+def test_a_selection_is_the_sorted_span_between_anchor_and_caret() -> None:
+    # (a) `selection` is a sorted (start, end) whichever end the caret is on,
+    # and a gesture that came back to its anchor has selected nothing.
+    editor = _typed(ChatInput(), Key("a"), Key("b"), Key("c"))
+    assert editor.selection is None
+    _typed(editor, _lshift("Left"))
+    assert editor.selection == (2, 3)
+    _typed(editor, _lshift("Left"), _lshift("Left"))
+    assert editor.selection == (0, 3)
+    # Growing leftwards from a mid-line anchor keeps the span sorted.
+    editor = ChatInput()
+    editor.insert("abcdef")
+    editor.cursor = 3
+    _typed(editor, _lshift("Right"), _lshift("Right"))
+    assert editor.selection == (3, 5)
+    _typed(editor, _lshift("Left"), _lshift("Left"), _lshift("Left"))
+    assert editor.selection == (2, 3)
+
+
+def test_shift_arrow_keys_extend_the_selection_one_character() -> None:
+    # (b) Shift+Left/Right step the caret one character and grow the span.
+    editor = ChatInput()
+    editor.insert("hello")
+    _typed(editor, _lshift("Left"), _lshift("Left"))
+    assert editor.selection == (3, 5)
+    # ... and a shift the OTHER way shrinks it again (the anchor is fixed).
+    _typed(editor, _lshift("Right"))
+    assert editor.selection == (4, 5)
+
+
+# The text starts after the margin (2), the rule (1) and the padding (1).
+TEXT_X = 4
+
+
+def _selected(editor: ChatInput, width: int = 60) -> str:
+    """The characters painted reversed, read left to right and row by row."""
+
+    return "".join(char for _, _, char in _reversed_cells(editor, width))
+
+
+def test_the_selection_is_painted_reversed() -> None:
+    # Shift+Left twice over "hello" selects "lo" — and those two cells are what
+    # the band now paints reversed, next to the caret's own block.
+    editor = ChatInput()
+    editor.insert("hello")
+    _typed(editor, _lshift("Left"), _lshift("Left"))
+    assert editor.selection == (3, 5)
+
+    cells = _reversed_cells(editor, 60)
+    # Caret on the "l" (its block), then the selected "o" — one run, two cells.
+    assert [(x, y) for x, y, _ in cells] == [(TEXT_X + 3, 1), (TEXT_X + 4, 1)]
+    assert _selected(editor) == "lo"
+    # Nothing outside the selection is reversed.
+    assert all(x >= TEXT_X + 3 for x, _, _ in cells)
+
+
+def test_a_caret_inside_the_selection_is_reversed_once_not_twice() -> None:
+    # Ctrl+Shift+Home from the end of "one two three" selects the whole line and
+    # leaves the caret at its start, ON the selected "o". That cell is the
+    # caret's block — reversed ONCE, exactly like every other selected cell.
+    editor = ChatInput()
+    editor.insert("one two three")
+    _typed(editor, Key("Home", ctrl=True, shift=True))
+    assert editor.selection == (0, len("one two three"))
+
+    cells = _reversed_cells(editor, 60)
+    assert _selected(editor) == "one two three"
+    # One coordinate per cell: no cell carries the reversal twice.
+    assert len({(x, y) for x, y, _ in cells}) == len(cells)
+    # The caret's block is still where the hardware cursor reports it.
+    assert editor.cursor_cell(60) == (TEXT_X, 1)
+    assert (TEXT_X, 1, "o") in cells
+
+
+def test_a_selection_spans_display_rows_and_skips_the_newline() -> None:
+    # Three logical lines. Ctrl+Shift+Home from inside "two" selects back to the
+    # very start: "one\ntw". The newline belongs to no display row, so it paints
+    # nothing — the selection reverses "one" on the first row and "tw" on the
+    # next, and the caret's block lands on the first selected cell ("o").
+    editor = ChatInput()
+    editor.insert("one\ntwo\nthree")
+    editor.cursor = len("one\ntw")
+    _typed(editor, Key("Home", ctrl=True, shift=True))
+    assert editor.selection == (0, len("one\ntw"))
+    assert editor.cursor == 0
+
+    assert _selected(editor) == "onetw"
+    assert _reversed_cells(editor, 60) == [
+        (TEXT_X + 0, 1, "o"),  # the caret's block, on the first selected cell
+        (TEXT_X + 1, 1, "n"),
+        (TEXT_X + 2, 1, "e"),
+        (TEXT_X + 0, 2, "t"),
+        (TEXT_X + 1, 2, "w"),
+    ]
+
+
+def test_a_soft_wrapped_selection_is_cut_at_the_consumed_wrap_space() -> None:
+    # At width 30 the paragraph wraps after "aaa bbb ccc ddd eee": the break
+    # CONSUMES the space at index 19, which no row paints. A selection crossing
+    # it reverses what is on screen and simply skips that space.
+    editor = ChatInput()
+    editor.insert("aaa bbb ccc ddd eee fff ggg hhh")
+    editor.set_width(30)
+    rows = editor.display_rows()
+    assert rows[0] == (0, 19) and rows[1][0] == 20, rows
+
+    # Caret on the third "f" (index 22), then Shift+Left four times back to the
+    # last "e" (index 18): the selection is "ee f" — the wrap space is inside it.
+    editor.cursor = 22
+    _typed(editor, _lshift("Left"), _lshift("Left"), _lshift("Left"), _lshift("Left"))
+    assert editor.selection == (18, 22)
+    assert editor.cursor == 18
+
+    assert _selected(editor, 30) == "eff"
+    assert _reversed_cells(editor, 30) == [
+        (TEXT_X + 18, 1, "e"),  # the caret's block, on the first selected cell
+        # index 19 is the consumed wrap space: painted by neither row
+        (TEXT_X + 0, 2, "f"),
+        (TEXT_X + 1, 2, "f"),
+    ]
+
+
+def test_without_a_selection_the_painting_is_unchanged() -> None:
+    # The block cursor alone: one reversed cell on the caret, nothing else.
+    for text in ("", "hello", "x" * 200):
+        editor = ChatInput()
+        editor.insert(text)
+        for position in range(len(text) + 1):
+            editor.cursor = position
+            cells = _reversed_cells(editor, 60)
+            assert len(cells) == 1, (text, position, cells)
+            assert cells[0][:2] == editor.cursor_cell(60), (text, position, cells)
+
+
+def test_a_collapsed_selection_paints_no_highlight() -> None:
+    # A gesture that came back to its anchor has selected nothing, and the band
+    # shows it: back to the single caret block.
+    editor = ChatInput()
+    editor.insert("hello")
+    _typed(editor, _lshift("Left"), _lshift("Left"))
+    assert _selected(editor) == "lo"
+    _typed(editor, _lshift("Right"), _lshift("Right"))
+    assert editor.selection is None
+    assert _selected(editor) == " "
+    assert len(_reversed_cells(editor, 60)) == 1
+
+
+def test_shift_up_and_down_extend_by_display_rows() -> None:
+    # (b) Shift+Up/Down extend one DISPLAY row, so a soft-wrapped paragraph
+    # selects by the rows the user sees rather than by logical lines.
+    editor = ChatInput()
+    editor.insert("aaaa bbbb cccc dddd eeee ffff")
+    editor.set_width(30)
+    rows = editor.display_rows()
+    assert len(rows) > 1
+    # The caret on the LAST row, at the end of the text.
+    editor.cursor = len(editor.text)
+    last_row = editor._move_row(rows)
+    assert last_row == len(rows) - 1
+    _typed(editor, _lshift("Up"))
+    assert editor.selection == (editor.cursor, len(editor.text))
+    # ... one display row up is one row up, NOT the document start (the edge
+    # rule only fires when there is no row left to go to).
+    assert editor._move_row(rows) == last_row - 1, editor.cursor
+    assert editor.cursor > 0
+    # Down extends forward again, back towards the end.
+    _typed(editor, _lshift("Down"))
+    assert editor.selection is None or editor.selection[1] == len(editor.text)
+    # ... and walking PAST the anchor re-forms the span on the other side.
+    editor.cursor = 5
+    editor._anchor = None
+    _typed(editor, _lshift("Down"))
+    assert editor.selection == (5, editor.cursor)
+
+
+def test_shift_home_and_end_extend_to_the_logical_line_edges() -> None:
+    # (b) Shift+Home/End select up to the start/end of the LOGICAL line.
+    editor = ChatInput()
+    editor.insert("first\nsecond\nthird")
+    editor.cursor = len("first\nsec")
+    _typed(editor, _lshift("Home"))
+    assert editor.selection == (len("first\n"), len("first\nsec"))
+    editor.cursor = len("first\nsec")
+    editor._anchor = None
+    _typed(editor, _lshift("End"))
+    assert editor.selection == (len("first\nsec"), len("first\nsecond"))
+
+
+def test_ctrl_shift_arrows_extend_by_words() -> None:
+    # (b) Ctrl+Shift+Left/Right grow the selection a WORD at a time.
+    editor = ChatInput()
+    editor.insert("one two three")
+    _typed(editor, Key("Left", ctrl=True, shift=True))
+    assert editor.selection == (8, len("one two three"))
+    _typed(editor, Key("Left", ctrl=True, shift=True))
+    assert editor.selection == (4, len("one two three"))
+    editor = ChatInput()
+    editor.insert("one two three")
+    editor.cursor = 0
+    _typed(editor, Key("Right", ctrl=True, shift=True))
+    assert editor.selection == (0, 3)
+    _typed(editor, Key("Right", ctrl=True, shift=True))
+    assert editor.selection == (0, 7)
+
+
+def test_ctrl_shift_home_and_end_extend_to_the_document_edges() -> None:
+    # (b) Ctrl+Shift+Home/End select to the very start/end of the document.
+    editor = ChatInput()
+    editor.insert("one\ntwo\nthree")
+    editor.cursor = len("one\ntw")
+    _typed(editor, Key("End", ctrl=True, shift=True))
+    assert editor.selection == (len("one\ntw"), len(editor.text))
+    editor.cursor = len("one\ntw")
+    editor._anchor = None
+    _typed(editor, Key("Home", ctrl=True, shift=True))
+    assert editor.selection == (0, len("one\ntw"))
+
+
+def test_shift_page_keys_extend_by_one_visible_page() -> None:
+    # (b) Shift+PageUp/PageDown extend by `visible_rows` display rows — the
+    # rows the band can actually show at its current height.
+    editor = ChatInput()
+    editor.insert("\n".join(f"line {index}" for index in range(20)))
+    page = editor.visible_rows
+    assert page >= 1
+    editor.cursor = len(editor.text)
+    _typed(editor, _lshift("PageUp"))
+    assert editor.selection == (editor.cursor, len(editor.text))
+    # One page up from the last of 20 rows lands exactly `page` rows earlier.
+    rows = editor.display_rows()
+    assert editor._move_row(rows) == len(rows) - 1 - page, (editor.cursor, page)
+    assert editor.cursor < len(editor.text)
+    # ... and PageDown walks it back down to the LAST row, keeping the caret's
+    # column (a page is a vertical move, not a jump to the final cell).
+    _typed(editor, _lshift("PageDown"))
+    assert editor._move_row(rows) == len(rows) - 1, editor.cursor
+    assert editor.cursor < len(editor.text)
+    # The anchor never moved, so the span is still anchored at the document end.
+    assert editor.selection == (editor.cursor, len(editor.text))
+    # A second PageDown is on the last row already: the edge rule finishes the
+    # line, and the caret lands on the document end — back at its anchor.
+    _typed(editor, _lshift("PageDown"))
+    assert editor.cursor == len(editor.text)
+    assert editor.selection is None
+
+
+def test_an_unshifted_move_collapses_the_selection() -> None:
+    # (c) A plain arrow/Home/End drops the selection and then moves.
+    for key in (
+        Key("Left"),
+        Key("Right"),
+        Key("Up"),
+        Key("Down"),
+        Key("Home"),
+        Key("End"),
+    ):
+        editor = ChatInput()
+        editor.insert("one\ntwo three")
+        editor.cursor = len("one\ntwo thr")
+        _typed(editor, _lshift("Left"), _lshift("Left"))
+        assert editor.selection is not None, key.code
+        _typed(editor, key)
+        assert editor.selection is None, f"{key.code} kept the selection"
+
+
+def test_word_and_document_jumps_keep_a_selection_they_started_inside() -> None:
+    # (c) Ctrl+Left/Right and Ctrl+Home/End are JUMPS, not clicks: they move
+    # the caret and leave the anchor where it was, so the span re-forms around
+    # the new caret (the browser convention the brief pins).
+    editor = ChatInput()
+    editor.insert("one two three")
+    editor.cursor = len("one two three")
+    _typed(editor, _lshift("Left"))
+    assert editor.selection == (12, 13)
+    _typed(editor, Key("Left", ctrl=True))
+    assert editor.selection == (8, 13), "Ctrl+Left must not drop the anchor"
+    _typed(editor, Key("Home", ctrl=True))
+    assert editor.selection == (0, 13)
+    _typed(editor, Key("End", ctrl=True))
+    # The caret came back to its anchor: nothing is selected any more.
+    assert editor.selection is None
+
+
+def test_up_on_the_first_row_goes_to_the_document_start() -> None:
+    # (d) With no row above, Up lands on the very start of the document.
+    editor = ChatInput()
+    editor.insert("one\ntwo\nthree")
+    editor.cursor = len("one")
+    _typed(editor, Key("Up"))
+    assert editor.cursor == 0
+    # A caret already at the start stays put rather than doing anything odd.
+    _typed(editor, Key("Up"))
+    assert editor.cursor == 0
+    # ... and the same holds on a single logical line.
+    editor = ChatInput()
+    editor.insert("hello")
+    editor.cursor = 3
+    _typed(editor, Key("Up"))
+    assert editor.cursor == 0
+
+
+def test_down_on_the_last_row_finishes_the_line_then_the_document() -> None:
+    # (d) With no row below, Down first completes the LAST logical line, then
+    # (once the caret is at the document end) stops. It never leaves the text.
+    editor = ChatInput()
+    editor.insert("one\ntwo\nthree")
+    editor.cursor = len("one\ntwo\nth")
+    _typed(editor, Key("Down"))
+    assert editor.cursor == len(editor.text), "Down did not finish the last line"
+    _typed(editor, Key("Down"))
+    assert editor.cursor == len(editor.text)
+    # A single-row input: Down goes to its end, and stays there.
+    editor = ChatInput()
+    editor.insert("hello")
+    editor.cursor = 2
+    _typed(editor, Key("Down"))
+    assert editor.cursor == len("hello")
+    _typed(editor, Key("Down"))
+    assert editor.cursor == len("hello")
+    # Up/Down at the edges extend a selection like any other move.
+    editor = ChatInput()
+    editor.insert("one\ntwo")
+    editor.cursor = len("one\ntwo")
+    _typed(editor, _lshift("Down"))
+    assert editor.cursor == len(editor.text)
+
+
+def test_up_and_down_still_follow_display_rows() -> None:
+    # (d) The existing display-row behaviour is kept: an Up from the last row
+    # of a soft-wrapped paragraph moves one DISPLAY row, not a whole line.
+    editor = ChatInput()
+    editor.insert("aaaa bbbb cccc dddd eeee ffff")
+    editor.set_width(30)
+    rows = editor.display_rows()
+    editor.cursor = len(editor.text)
+    _typed(editor, Key("Up"))
+    assert rows[-2][0] <= editor.cursor <= rows[-2][1]
+    assert editor.cursor != len(editor.text)
+
+
+def test_ctrl_home_and_ctrl_end_jump_to_the_document_edges() -> None:
+    # (f) Ctrl+Home / Ctrl+End are the document's very start and end.
+    editor = ChatInput()
+    editor.insert("one\ntwo\nthree")
+    editor.cursor = len("one\ntw")
+    _typed(editor, Key("End", ctrl=True))
+    assert editor.cursor == len(editor.text)
+    _typed(editor, Key("Home", ctrl=True))
+    assert editor.cursor == 0
+    # Without Ctrl they stay on the logical line (the existing behaviour).
+    editor.cursor = len("one\ntw")
+    _typed(editor, Key("End"))
+    assert editor.cursor == len("one\ntwo")
+    _typed(editor, Key("Home"))
+    assert editor.cursor == len("one\n")
+
+
+def test_typed_text_replaces_the_selection() -> None:
+    # (g) A typed character replaces the selected span and the caret follows.
+    editor = ChatInput()
+    editor.insert("hello world")
+    editor.cursor = len("hello ")
+    _typed(editor, _lshift("Right"), _lshift("Right"), _lshift("Right"), Key("X"))
+    assert editor.text == "hello Xld"
+    assert editor.cursor == len("hello X")
+    assert editor.selection is None
+
+
+def test_backspace_and_delete_remove_the_selection_whole() -> None:
+    # (g) Backspace/Delete with a selection delete exactly that span, leaving
+    # the caret at the selection's START — whichever way it was dragged.
+    for key in (Key("Backspace"), Key("Delete")):
+        editor = ChatInput()
+        editor.insert("hello world")
+        editor.cursor = len("hello ")
+        _typed(editor, _lshift("Right"), _lshift("Right"), _lshift("Right"), key)
+        assert editor.text == "hello ld", key.code
+        assert editor.cursor == len("hello "), key.code
+    # Dragged leftwards the caret still ends at the span's start.
+    editor = ChatInput()
+    editor.insert("hello world")
+    editor.cursor = len("hello wor")
+    _typed(editor, _lshift("Left"), _lshift("Left"), _lshift("Left"), Key("Backspace"))
+    # The three shifted lefts selected "wor", and only that goes.
+    assert editor.text == "hello ld"
+    assert editor.cursor == len("hello ")
+    # With Ctrl held the selection still wins over a word-delete.
+    editor = ChatInput()
+    editor.insert("one two three")
+    editor.cursor = len("one two ")
+    _typed(editor, _lshift("Left"), Key("Backspace", ctrl=True))
+    # Only the selected SPACE goes — not the whole word "two" before it.
+    assert editor.text == "one twothree"
+    assert editor.cursor == len("one two")
+
+
+def test_enter_submits_the_whole_text_and_only_drops_the_selection() -> None:
+    # (g) Enter never substitutes: the prompt is sent as it stands, and the
+    # selection is merely collapsed. Shift+Enter, by contrast, replaces it.
+    editor = ChatInput()
+    editor.insert("hello world")
+    editor.cursor = len("hello ")
+    _typed(editor, _lshift("Right"), _lshift("Right"), Key("Enter"))
+    assert [m.value for m in editor.messages] == ["hello world"]
+    assert editor.text == "hello world"
+    assert editor.selection is None
+    # Shift+Enter inserts a newline IN PLACE OF the selection.
+    editor = ChatInput()
+    editor.insert("hello world")
+    editor.cursor = len("hello ")
+    _typed(editor, _lshift("Right"), _lshift("Right"), Key("Enter", shift=True))
+    assert editor.text == "hello \nrld"
+    assert editor.cursor == len("hello \n")
+    assert editor.messages == []
+
+
+def test_ctrl_a_selects_the_whole_document() -> None:
+    # (h) Ctrl+A: anchor 0, caret at the end, everything selected.
+    editor = ChatInput()
+    editor.insert("one\ntwo")
+    editor.cursor = 3
+    _typed(editor, Key("a", ctrl=True))
+    assert editor.selection == (0, len(editor.text))
+    assert editor.cursor == len(editor.text)
+    # Typing over it replaces the whole document.
+    _typed(editor, Key("x"))
+    assert editor.text == "x"
+
+
+def test_ctrl_k_and_ctrl_u_kill_to_the_line_edges() -> None:
+    # (h) Ctrl+K deletes caret → line end; Ctrl+U deletes line start → caret.
+    editor = ChatInput()
+    editor.insert("one two three")
+    editor.cursor = len("one ")
+    _typed(editor, Key("k", ctrl=True))
+    assert editor.text == "one "
+    editor = ChatInput()
+    editor.insert("one two three")
+    editor.cursor = len("one two ")
+    _typed(editor, Key("u", ctrl=True))
+    assert editor.text == "three"
+    assert editor.cursor == 0
+    # Both stay on their own logical line.
+    editor = ChatInput()
+    editor.insert("one\ntwo\nthree")
+    editor.cursor = len("one\ntw")
+    _typed(editor, Key("k", ctrl=True))
+    assert editor.text == "one\ntw\nthree"
+    assert editor.cursor == len("one\ntw")
+    _typed(editor, Key("u", ctrl=True))
+    # "one" and the newline BEFORE the line stay; only "tw" goes.
+    assert editor.text == "one\n\nthree"
+    assert editor.cursor == len("one\n")
+
+
+def test_ctrl_w_deletes_the_word_before_the_caret() -> None:
+    # (h) Ctrl+W is the existing `delete_word_before`.
+    editor = ChatInput()
+    editor.insert("one two three")
+    _typed(editor, Key("w", ctrl=True))
+    assert editor.text == "one two "
+    assert editor.cursor == len("one two ")
+
+
+def test_unknown_ctrl_and_alt_chords_stay_unconsumed_for_the_app() -> None:
+    # (h) Only A/K/U/W are the editor's; every other chord falls through so the
+    # app's global bindings (Ctrl+C, Ctrl+L, Ctrl+P, Ctrl+Shift+C) still fire.
+    editor = ChatInput()
+    editor.insert("a")
+    for key in (
+        Key("c", ctrl=True),
+        Key("l", ctrl=True),
+        Key("p", ctrl=True),
+        Key("c", ctrl=True, shift=True),
+        Key("x", ctrl=True),
+        Key("x", alt=True),
+        Key("F5"),
+        Key("Tab"),
+        Key("PageUp"),
+        Key("PageDown"),
+    ):
+        assert editor.handle_key(key) is False, key
+        assert editor.text == "a", key
+
+
+def test_a_paste_is_normalised_and_replaces_the_selection() -> None:
+    # (j) CRLF and a lone CR collapse to `\n`, tabs still expand, and the
+    # selection is replaced rather than inserted into.
+    editor = ChatInput()
+    editor.handle_paste("a\r\nb\rc\td")
+    assert editor.text == "a\nb\nc    d"
+    editor = ChatInput()
+    editor.insert("hello world")
+    editor.cursor = len("hello ")
+    _typed(editor, _lshift("Right"), _lshift("Right"))
+    editor.handle_paste("W\r\nX")
+    assert editor.text == "hello W\nXrld"
+    assert editor.cursor == len("hello W\nX")
+    assert editor.selection is None
+
+
+def test_a_click_collapses_the_selection() -> None:
+    # (i) A click is a plain caret move: it drops the selection.
+    editor = ChatInput()
+    editor.insert("hello")
+    editor.cursor = len("hello")
+    _typed(editor, _lshift("Left"), _lshift("Left"))
+    assert editor.selection == (3, 5)
+    editor.build_lines(60, THEME)
+    editor.place(0, 10, 60, 5)
+    editor.handle_mouse(Mouse("down", 6, 11), 6, 11)
+    assert editor.selection is None
+    assert editor.cursor == 2
+
+
+def test_replacing_the_text_drops_the_selection() -> None:
+    # (i) The `text` setter (a document replacement) clears the selection.
+    editor = ChatInput()
+    editor.insert("hello")
+    editor.cursor = len("hello")
+    _typed(editor, _lshift("Left"), _lshift("Left"))
+    assert editor.selection is not None
+    editor.text = "hi"
+    assert editor.selection is None
+    assert editor.cursor == len("hi")
+
+
+def test_an_edit_drops_the_anchor_a_clamped_shifted_move_left_behind() -> None:
+    """A shifted move clamped at the text's edge selects nothing but plants its
+    anchor, and the next edit must take that anchor with it.
+
+    Regression: Shift+Right at the end of "hello" planted anchor 5 while
+    selecting nothing; Backspace then left ``selection == (4, 5)`` on a text
+    that is only four characters long — a fake span Ctrl+Shift+C copied as "".
+    """
+
+    for text, key, expected in (
+        ("hello", Key("Backspace"), "hell"),
+        ("hello world", Key("Backspace", ctrl=True), "hello "),
+        ("hello world", Key("w", ctrl=True), "hello "),
+        ("hello", Key("k", ctrl=True), "hello"),
+        ("hello world", Key("k", ctrl=True), "hello world"),
+        ("hello world", Key("u", ctrl=True), ""),
+    ):
+        editor = ChatInput()
+        editor.insert(text)
+        editor.cursor = len(editor.text)
+        _typed(editor, _lshift("Right"))
+        assert editor.selection is None, key.code
+        assert editor._anchor == len(editor.text)
+
+        _typed(editor, key)
+
+        assert editor.text == expected, key.code
+        assert editor.selection is None, key.code
+        assert editor._anchor is None, key.code
+
+    # Delete at the START (Shift+Home there is the clamped move) — same rule.
+    editor = ChatInput()
+    editor.insert("hello")
+    _typed(editor, Key("Home"), _lshift("Home"))
+    assert editor.selection is None
+    assert editor._anchor == 0
+    _typed(editor, Key("Delete"))
+    assert editor.text == "ello"
+    assert editor.selection is None
+
+
+def test_an_empty_paste_still_removes_the_selection() -> None:
+    """A paste of nothing is still a paste: it replaces the selection.
+
+    ``TextState.insert_text("")`` already did; the two editors agree now.
+    """
+
+    editor = ChatInput()
+    editor.insert("hello")
+    _typed(editor, _lshift("Left"), _lshift("Left"))
+    assert editor.selection == (3, 5)
+
+    assert editor.handle_paste("") is True
+
+    assert editor.text == "hel"
+    assert editor.cursor == 3
+    assert editor.selection is None
 
 # ─── scrolling ──────────────────────────────────────────────────────────────
 

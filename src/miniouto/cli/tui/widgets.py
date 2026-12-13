@@ -756,6 +756,7 @@ class ChatInput(Node):
         super().__init__(id=id)
         self._text = text
         self._cursor = len(text)
+        self._anchor: int | None = None
         self._scroll = 0
         self.app: Any = None
         self.messages: list[Any] = []
@@ -771,6 +772,7 @@ class ChatInput(Node):
     @text.setter
     def text(self, value: str) -> None:
         self._text = value
+        self._anchor = None
         self._cursor = min(self._cursor, len(value))
         self._scroll = 0
 
@@ -782,32 +784,102 @@ class ChatInput(Node):
     def cursor(self, value: int) -> None:
         self._cursor = max(0, min(int(value), len(self._text)))
 
-    def insert(self, fragment: str) -> None:
-        """Insert ``fragment`` at the caret, expanding tabs on the way in."""
+    # ── selection ──────────────────────────────────────────────────────────
+    @property
+    def selection(self) -> tuple[int, int] | None:
+        """The selected span as a sorted ``(start, end)``, or ``None``.
 
+        The selection lives between ``_anchor`` (where the gesture began) and
+        the caret; a gesture that returned to its anchor has selected nothing.
+        """
+
+        if self._anchor is None or self._anchor == self._cursor:
+            return None
+        return (min(self._anchor, self._cursor), max(self._anchor, self._cursor))
+
+    def _set_caret(self, index: int, extend: bool = False) -> None:
+        """Move the caret to ``index``, dropping the anchor unless ``extend``.
+
+        ``extend`` plants the anchor where the caret stands NOW, so the first
+        shifted movement of a gesture is what fixes its fixed end.
+        """
+
+        if extend:
+            if self._anchor is None:
+                self._anchor = self._cursor
+        else:
+            self._anchor = None
+        self.cursor = index
+
+    def drop_selection(self) -> None:
+        """Collapse the selection onto the caret, leaving the text untouched."""
+
+        self._anchor = None
+
+    def _delete_selection(self) -> bool:
+        """Remove the selection and put the caret at its start; ``False`` if none."""
+
+        span = self.selection
+        if span is None:
+            return False
+        start, end = span
+        self._text = self._text[:start] + self._text[end :]
+        self._cursor = start
+        self._anchor = None
+        return True
+
+    def insert(self, fragment: str) -> None:
+        """Insert ``fragment`` at the caret, expanding tabs on the way in.
+
+        A selection is REPLACED by what comes in — the browser rule for typed
+        text, paste and Shift+Enter alike — and that includes nothing coming
+        in: an empty paste removes the selection, as ``TextState.insert_text``
+        does.
+        """
+
+        self._delete_selection()
         if not fragment:
             return
         fragment = fragment.replace("\t", " " * TAB_WIDTH)
         self._text = self._text[: self._cursor] + fragment + self._text[self._cursor :]
         self._cursor += len(fragment)
-
     def delete_before(self) -> None:
+        """Backspace: remove the selection when there is one, else one char back.
+
+        Either way the anchor goes: a span planted by a shifted move that was
+        clamped at the text's edge selected nothing, and keeping its anchor
+        would leave a selection pointing past the new end of the text.
+        """
+
+        if self._delete_selection():
+            return
+        self._anchor = None
         if self._cursor <= 0:
             return
         self._text = self._text[: self._cursor - 1] + self._text[self._cursor :]
         self._cursor -= 1
 
     def delete_at(self) -> None:
+        """Delete: remove the selection when there is one, else one char forward.
+
+        The anchor goes with it, for the reason ``delete_before`` gives.
+        """
+
+        if self._delete_selection():
+            return
+        self._anchor = None
         if self._cursor >= len(self._text):
             return
         self._text = self._text[: self._cursor] + self._text[self._cursor + 1 :]
 
     def delete_word_before(self) -> None:
+        self._anchor = None
         start = self._word_boundary(-1)
         self._text = self._text[:start] + self._text[self._cursor :]
         self._cursor = start
 
     def delete_word_at(self) -> None:
+        self._anchor = None
         end = self._word_boundary(1)
         self._text = self._text[: self._cursor] + self._text[end :]
 
@@ -828,10 +900,21 @@ class ChatInput(Node):
             index += 1
         return index
 
-    def move(self, delta: int) -> None:
-        self.cursor = self._cursor + delta
+    def move(self, delta: int, *, shift: bool = False) -> None:
+        """One character left/right; ``shift`` extends the selection instead."""
 
-    def move_word(self, direction: int) -> None:
+        self._set_caret(self._cursor + delta, extend=shift)
+
+    def move_word(self, direction: int, *, shift: bool = False) -> None:
+        """One WORD left/right.
+
+        A plain word jump KEEPS a selection it started inside (the browser
+        convention: Ctrl+Left is a jump, not a click), so the anchor is only
+        planted here when ``shift`` is held.
+        """
+
+        if shift and self._anchor is None:
+            self._anchor = self._cursor
         self.cursor = self._word_boundary(direction)
 
     def line_bounds(self) -> tuple[int, int]:
@@ -841,28 +924,111 @@ class ChatInput(Node):
         end = self._text.find("\n", self._cursor)
         return (start, len(self._text) if end < 0 else end)
 
-    def move_home(self) -> None:
-        self.cursor = self.line_bounds()[0]
+    def move_home(self, *, shift: bool = False) -> None:
+        """The start of the logical line (a shifted press selects up to it)."""
 
-    def move_end(self) -> None:
-        self.cursor = self.line_bounds()[1]
+        self._set_caret(self.line_bounds()[0], extend=shift)
 
-    def move_vertical(self, delta: int) -> None:
+    def move_end(self, *, shift: bool = False) -> None:
+        """The end of the logical line (a shifted press selects up to it)."""
+
+        self._set_caret(self.line_bounds()[1], extend=shift)
+
+    def move_document(self, *, shift: bool = False) -> None:
+        """The very start of the document (Ctrl+Home, which keeps a selection)."""
+
+        if shift and self._anchor is None:
+            self._anchor = self._cursor
+        self.cursor = 0
+
+    def move_document_end(self, *, shift: bool = False) -> None:
+        """The very end of the document (Ctrl+End, which keeps a selection)."""
+
+        if shift and self._anchor is None:
+            self._anchor = self._cursor
+        self.cursor = len(self._text)
+
+    def move_vertical(self, delta: int, *, shift: bool = False) -> None:
         """Move one DISPLAY row up/down, keeping the caret's cell column.
 
         Display rows, not logical lines: a soft-wrapped long paragraph is what the
         user sees, and an up-arrow that jumped a whole paragraph would surprise.
+
+        Past the edge there is one more step, the way every editor behaves: Up on
+        the first row goes to the START of the document, and Down on the last row
+        goes to the end of its line first and to the end of the document once the
+        caret is already there (so a single-row input never feels stuck).
         """
 
         rows = wrap_offsets(self._text, self.inner_width)
-        index = self._caret_row(rows)
+        index = self._move_row(rows)
         target = index + delta
-        if target < 0 or target >= len(rows):
+        if target < 0:
+            self._set_caret(0, extend=shift)
+            return
+        if target >= len(rows):
+            line_end = self.line_bounds()[1]
+            further = len(self._text) if self._cursor >= line_end else line_end
+            self._set_caret(further, extend=shift)
             return
         column = cell_len(self._text[rows[index][0] : self._cursor])
-        self.cursor = self._index_for_column(rows[target], column)
+        self._set_caret(self._index_for_column(rows[target], column), extend=shift)
+
+    def move_page(self, delta: int, *, shift: bool = False) -> None:
+        """One visible page up/down — a ``visible_rows``-row vertical move."""
+
+        self.move_vertical(delta * self.visible_rows, shift=shift)
+
+    def kill_to_end(self) -> None:
+        """Ctrl+K: delete from the caret to the end of the logical line."""
+
+        end = self.line_bounds()[1]
+        self._anchor = None
+        self._text = self._text[: self._cursor] + self._text[end :]
+
+    def kill_to_start(self) -> None:
+        """Ctrl+U: delete from the start of the logical line to the caret."""
+
+        start = self.line_bounds()[0]
+        self._anchor = None
+        self._text = self._text[:start] + self._text[self._cursor :]
+        self._cursor = start
+
+    def select_all(self) -> None:
+        """Ctrl+A: the whole document, caret at its end."""
+
+        self._anchor = 0
+        self.cursor = len(self._text)
+
+    def _move_row(self, rows: list[tuple[int, int]]) -> int:
+        """The display row an up/down move starts from.
+
+        The same reading as ``_caret_row``, which is what keeps a move and the
+        painted block in step: a caret on the END of a logical line (the
+        character there is a ``\n``, or nothing) is still ON that line's last
+        row, and reading it as "the next row" would make Down on that line
+        jump straight to the end of the document. A caret on a consumed
+        soft-wrap space is on the row AFTER the break, where the next
+        character lands.
+        """
+
+        return self._caret_row(rows)
 
     def _caret_row(self, rows: list[tuple[int, int]]) -> int:
+        """The display row the caret is PAINTED on.
+
+        A caret on the END of a logical line (the character there is a ``\n``,
+        or nothing) belongs to that line's LAST row — the same reading
+        ``_move_row`` gives a move, so Up from the end of a middle line
+        lands the block on the line above rather than leaving it where it
+        was. A caret on a consumed soft-wrap space is inside no row at all;
+        it is painted on the row AFTER the break, where the next character
+        lands.
+        """
+
+        for index, (_start, end) in enumerate(rows):
+            if self._cursor == end and (end == len(self._text) or self._text[end] == "\n"):
+                return index
         for index, (start, end) in enumerate(rows):
             if start <= self._cursor < end:
                 return index
@@ -983,12 +1149,18 @@ class ChatInput(Node):
           inside no range at all and painted no block;
         * the same index is one row's exclusive end and the next row's start,
           which painted the block TWICE — two blocks a row apart.
+
+        The selection is painted here too: every character of this row that
+        falls inside `selection` is reversed, on the cursor row and on every
+        other row alike. The caret cell is never split, so a caret inside the
+        selection stays the one reversed block it always was — never a double
+        reversal. With no selection the pieces are exactly what they were.
         """
 
         start, end = rows[index]
         text = self._text[start:end]
         if not (self.show_cursor and index == self._caret_row(rows)):
-            return [(text, body)] if text else []
+            return self._selected_runs(text, start, body)
         # A caret on a consumed wrap space sits one cell BEFORE this row's
         # first character; clamping puts the block on that first cell, which is
         # where `cursor_cell` reports it and where the next keystroke lands.
@@ -997,12 +1169,38 @@ class ChatInput(Node):
         after = text[offset:]
         cursor_char = after[:1] or " "
         rest = after[1:] if after else ""
-        pieces: StyledLine = []
-        if before:
-            pieces.append((before, body))
+        pieces: StyledLine = self._selected_runs(before, start, body)
         pieces.append((cursor_char, body.add_modifier(pt.Modifier.reversed())))
-        if rest:
-            pieces.append((rest, body))
+        pieces.extend(self._selected_runs(rest, start + offset + 1, body))
+        return pieces
+
+    def _selected_runs(self, run: str, at: int, body: pt.Style) -> StyledLine:
+        """``run`` (the text starting at absolute offset ``at``) in ``body`` style,
+        with the part inside the selection reversed.
+
+        An empty ``run`` paints nothing, and with no selection the result is the
+        single ``(run, body)`` piece the caller always emitted.
+        """
+
+        if not run:
+            return []
+        span = self.selection
+        if span is None:
+            return [(run, body)]
+        sel_start = max(at, span[0])
+        sel_end = min(at + len(run), span[1])
+        if sel_start >= sel_end:
+            return [(run, body)]
+        chosen = body.add_modifier(pt.Modifier.reversed())
+        pieces: StyledLine = []
+        head = run[: sel_start - at]
+        middle = run[sel_start - at : sel_end - at]
+        tail = run[sel_end - at :]
+        if head:
+            pieces.append((head, body))
+        pieces.append((middle, chosen))
+        if tail:
+            pieces.append((tail, body))
         return pieces
 
     def cursor_cell(self, width: int) -> tuple[int, int] | None:
@@ -1063,48 +1261,66 @@ class ChatInput(Node):
             if shift or alt:
                 self.insert("\n")
                 return True
+            # Enter submits the text AS IT STANDS: a selection is dropped, never
+            # substituted away, because what gets sent is the whole prompt.
+            self._anchor = None
             self.action_submit()
             # Consumed either way: Enter never falls through to a widget below.
             return True
-        if code == "Backspace":
-            if ctrl:
-                self.delete_word_before()
+        if code in ("Backspace", "Delete"):
+            # A selection is deleted whole — with Ctrl held too, the browser rule.
+            if self._delete_selection():
+                return True
+            if code == "Backspace":
+                self.delete_word_before() if ctrl else self.delete_before()
             else:
-                self.delete_before()
+                self.delete_word_at() if ctrl else self.delete_at()
             return True
-        if code == "Delete":
+        if code in ("Left", "Right"):
+            direction = -1 if code == "Left" else 1
             if ctrl:
-                self.delete_word_at()
+                self.move_word(direction, shift=shift)
             else:
-                self.delete_at()
-            return True
-        if code == "Left":
-            if ctrl:
-                self.move_word(-1)
-            else:
-                self.move(-1)
-            return True
-        if code == "Right":
-            if ctrl:
-                self.move_word(1)
-            else:
-                self.move(1)
+                self.move(direction, shift=shift)
             return True
         if code == "Up":
-            self.move_vertical(-1)
+            self.move_vertical(-1, shift=shift)
             return True
         if code == "Down":
-            self.move_vertical(1)
+            self.move_vertical(1, shift=shift)
             return True
-        if code == "Home":
-            self.move_home()
+        if code in ("Home", "End"):
+            if ctrl:
+                move = self.move_document_end if code == "End" else self.move_document
+            else:
+                move = self.move_end if code == "End" else self.move_home
+            move(shift=shift)
             return True
-        if code == "End":
-            self.move_end()
+        if code in ("PageUp", "PageDown"):
+            # Shift pages the EDITOR; a plain PageUp/PageDown is the log's scroll
+            # (an app-global binding), so it must fall through unconsumed.
+            if not shift:
+                return False
+            self.move_page(-1 if code == "PageUp" else 1, shift=True)
             return True
         if code == "Tab":
             # Focus cycling is the APP's: the editor must not swallow Tab.
             return False
+        if ctrl and not alt:
+            # The editor's own chords. Everything else stays UNconsumed so the
+            # app's global bindings (Ctrl+C, Ctrl+L, Ctrl+P, Ctrl+Shift+C) reach
+            # the router above.
+            if code == "a":
+                self.select_all()
+            elif code == "k":
+                self.kill_to_end()
+            elif code == "u":
+                self.kill_to_start()
+            elif code == "w":
+                self.delete_word_before()
+            else:
+                return False
+            return True
         if ctrl or alt:
             return False
         if len(code) == 1:
@@ -1113,17 +1329,30 @@ class ChatInput(Node):
         return False
 
     def handle_paste(self, text: str) -> bool:
+        """Insert pasted text at the caret, replacing a selection.
+
+        Line endings are normalised to ``\n`` first (``\r\n`` and a lone ``\r``
+        both collapse), so a paste from a CRLF source never leaves a stray
+        carriage return in the prompt. Tabs still expand on the way in.
+        """
+
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
         self.insert(text)
         return True
 
     def handle_mouse(self, ev: Any, x: int, y: int, app: Any = None) -> bool:
-        """A click inside the band puts the caret on the clicked cell."""
+        """A click inside the band puts the caret on the clicked cell.
+
+        The click is a plain caret move, so it also drops any selection — the
+        way a click collapses a selection in every editor.
+        """
 
         if str(getattr(ev, "kind", "")) != "down":
             return False
         region = self.region
         if region.height and not region.contains(x, y):
             return False
+        self._anchor = None
         row_index = y - region.y - INPUT_VERTICAL_PADDING + self._scroll
         rows = wrap_offsets(self._text, self.inner_width)
         if not 0 <= row_index < len(rows):

@@ -3968,3 +3968,262 @@ class TestFirstStderrLine:
         assert _first_stderr_line("[red]RuntimeError: boom[/red]\n") == (
             "RuntimeError: boom"
         )
+
+
+# ── 17. paste routing under a modal · copying the input's own selection ───────
+#
+# The two regressions this section pins:
+#
+# * **A paste ignored the modal.** `_route_paste` always handed the text to
+#   `self._focused`, whatever was on top of the screen stack, so pasting while
+#   any modal was open dropped the text into the chat input UNDER it — invisible,
+#   and then sent along with the next prompt. Paste now follows the key router's
+#   one rule: a modal owns the screen.
+# * **The input's selection could not be copied.** Shift+arrows select inside
+#   the prompt editor, but Ctrl+Shift+C only knew the log's selection table.
+
+
+def test_a_paste_goes_to_the_modal_on_top_and_never_to_the_chat_input() -> None:
+    """A modal WITH a paste handler receives the paste; the input stays as it was."""
+
+    from miniouto.cli.tui.modals import Modal
+
+    class PastingModal(Modal):
+        """A stand-in for the text modals: it records what it is handed."""
+
+        def __init__(self) -> None:
+            super().__init__(id="pasting-stub", dialog_id="pasting-stub-dialog")
+            self.pasted: list[str] = []
+
+        def handle_paste(self, text: str) -> bool:
+            self.pasted.append(text)
+            return True
+
+    async def body() -> None:
+        app = ChatTUI()
+        async with app.run_test(size=BOOT) as pilot:
+            await pilot.pause()
+            app._input.text = "already typed"
+            app._set_focus(app._input)
+            modal = PastingModal()
+            app.push_screen(modal)
+            assert app.screen is modal
+            # When: a paste arrives while the modal is up
+            assert app.inject_paste("pasted under a modal") is True
+            # Then: the modal got it, and the chat input is byte-for-byte unchanged
+            assert modal.pasted == ["pasted under a modal"]
+            assert app._input.text == "already typed"
+            # And: once the modal is gone, the paste goes back to the input
+            # (at ITS caret — the `text` setter leaves the caret where it was,
+            # so it is parked at the end first, as a typed prompt would be).
+            app.pop_screen(None)
+            app._input.cursor = len(app._input.text)
+            assert app.inject_paste(" + more") is True
+            assert app._input.text == "already typed + more"
+
+    asyncio.run(body())
+
+
+def test_a_paste_under_a_modal_without_a_handler_is_swallowed() -> None:
+    """A modal that cannot take a paste still SWALLOWS it — nothing leaks below.
+
+    This is the state of every non-text modal (the Keys popup, the palette), and
+    it is also what keeps this test honest while the text modals gain their own
+    handler: the paste must never reach the chat input either way.
+    """
+
+    from miniouto.cli.tui.modals import KeyModal
+
+    async def body() -> None:
+        app = ChatTUI()
+        async with app.run_test(size=BOOT) as pilot:
+            await pilot.pause()
+            app._input.text = "keep me"
+            app._set_focus(app._input)
+            app.push_screen(KeyModal())
+            assert isinstance(app.screen, KeyModal)
+            # KeyModal has no paste handler of its own, so this is
+            # `Modal.handle_paste`'s default: it SWALLOWS the paste so nothing
+            # can reach the chat input underneath…
+            assert app.inject_paste("leak?") is True
+            # …and the chat input under it is untouched.
+            assert app._input.text == "keep me"
+
+    asyncio.run(body())
+
+
+def test_a_paste_reaches_the_focused_input_when_no_modal_is_up() -> None:
+    """The unchanged half of the rule: with the base screen on top, the focused
+    node takes the paste (and the editor normalises CRLF on the way in)."""
+
+    async def body() -> None:
+        app = ChatTUI()
+        async with app.run_test(size=BOOT) as pilot:
+            await pilot.pause()
+            app._set_focus(app._input)
+            assert app.inject_paste("one\r\ntwo") is True
+            assert app._input.text == "one\ntwo"
+
+    asyncio.run(body())
+
+
+def test_ctrl_shift_c_copies_the_input_selection_and_drops_it() -> None:
+    """With a selection in the prompt editor, Ctrl+Shift+C copies THAT text."""
+
+    async def body() -> None:
+        app = ChatTUI()
+        async with app.run_test(size=BOOT) as pilot:
+            await pilot.pause()
+            app._set_focus(app._input)
+            app._input.text = "hello world"
+            app._input.cursor = len("hello ")
+            # Shift+Right three times selects "wor"
+            for _ in range(3):
+                app.inject_key(tui_module.Key("Right", shift=True))
+            assert app._input.selection == (6, 9)
+            # When: the user copies
+            app.inject_key(tui_module.Key("c", ctrl=True, shift=True))
+            # Then: exactly the selected span is on the clipboard, and the
+            # selection is collapsed while the text itself is untouched.
+            assert app._clipboard == "wor"
+            assert app._input.selection is None
+            assert app._input.text == "hello world"
+            assert app._input.cursor == 9
+
+    asyncio.run(body())
+
+
+def test_ctrl_shift_c_under_a_modal_copies_the_modals_selection_not_the_chats() -> None:
+    """A modal owns the screen: its own selection is what Ctrl+Shift+C copies.
+
+    Regression: the action always read the chat input's selection first, so a
+    prompt selection made BEFORE opening a text modal was copied — and
+    collapsed — while the selection the user had just dragged inside the modal
+    was ignored. The chat input's selection is left untouched under the modal.
+    """
+
+    from miniouto.cli.tui.modals import TextInputModal
+
+    async def body() -> None:
+        app = ChatTUI()
+        async with app.run_test(size=BOOT) as pilot:
+            await pilot.pause()
+            app._set_focus(app._input)
+            app._input.text = "hello world"
+            app._input.cursor = len("hello ")
+            # Shift+Right three times selects "wor" in the CHAT input
+            for _ in range(3):
+                app.inject_key(tui_module.Key("Right", shift=True))
+            assert app._input.selection == (6, 9)
+            # A text modal opens on top; Home, then Shift+Right six times
+            # selects its whole value.
+            modal = TextInputModal("Title", initial="abcdef")
+            app.push_screen(modal)
+            assert app.screen is modal
+            app.inject_key(tui_module.Key("Home"))
+            for _ in range(6):
+                app.inject_key(tui_module.Key("Right", shift=True))
+            assert modal.input.state.selection == (0, 6)
+            # When: the user copies
+            app.inject_key(tui_module.Key("c", ctrl=True, shift=True))
+            # Then: the MODAL's text is on the clipboard and its selection is
+            # collapsed — while the chat input underneath still holds "wor".
+            assert app._clipboard == "abcdef"
+            assert modal.input.state.selection is None
+            assert app._input.selection == (6, 9)
+            assert app._input.text == "hello world"
+
+    asyncio.run(body())
+
+
+def test_ctrl_shift_c_under_a_modal_without_a_selection_leaves_the_chat_selection_alone() -> None:
+    """A modal with nothing selected copies nothing from the chat input either:
+    that selection belongs to the layer under the modal."""
+
+    from miniouto.cli.tui.modals import KeyModal, TextInputModal
+
+    async def body() -> None:
+        app = ChatTUI()
+        async with app.run_test(size=BOOT) as pilot:
+            await pilot.pause()
+            app._set_focus(app._input)
+            app._input.text = "hello world"
+            app._input.cursor = len("hello ")
+            for _ in range(3):
+                app.inject_key(tui_module.Key("Right", shift=True))
+            assert app._input.selection == (6, 9)
+            for modal in (TextInputModal("Title", initial="abc"), KeyModal()):
+                app.push_screen(modal)
+                assert app.screen is modal
+                app.inject_key(tui_module.Key("c", ctrl=True, shift=True))
+                assert app._clipboard == ""
+                assert app._input.selection == (6, 9), type(modal).__name__
+                app.pop_screen(None)
+            # Once the modal is gone the chat input's selection is what copies.
+            app.inject_key(tui_module.Key("c", ctrl=True, shift=True))
+            assert app._clipboard == "wor"
+            assert app._input.selection is None
+
+    asyncio.run(body())
+
+
+def test_ctrl_shift_c_still_copies_the_log_selection_when_the_input_has_none() -> None:
+    """No input selection: the existing log-selection copy is kept as it was."""
+
+    async def body() -> None:
+        app = ChatTUI()
+        async with app.run_test(size=BOOT) as pilot:
+            await pilot.pause()
+            app._set_focus(app._input)
+            app._input.text = "nothing selected here"
+            assert app._input.selection is None
+            copied: list[str] = []
+            # The log-selection path is exercised through the screen's own
+            # getter, so the copy is whatever the log has selected.
+            app.screen.get_selected_text = lambda: "log selection"  # type: ignore[method-assign]
+            app.copy_to_clipboard = copied.append  # type: ignore[method-assign]
+            app.inject_key(tui_module.Key("c", ctrl=True, shift=True))
+            assert copied == ["log selection"]
+            assert app._input.text == "nothing selected here"
+
+    asyncio.run(body())
+
+
+def test_ctrl_home_end_and_shift_page_reach_the_editor_while_input_is_focused() -> None:
+    """Ctrl+Home/Ctrl+End jump the document and Shift+PageUp/Down page the
+    selection while the prompt has focus. Plain Home/End keep their log-scroll
+    meaning at EVERY focus (the owner pinned that); Shift+arrows select and
+    Backspace deletes the selection."""
+
+    async def body() -> None:
+        app = ChatTUI()
+        async with app.run_test(size=BOOT) as pilot:
+            await pilot.pause()
+            app._set_focus(app._input)
+            app._input.text = "abc\ndef"
+            app._input.cursor = len(app._input.text)
+            # Ctrl+Home: document start, not the log's top
+            app.inject_key(tui_module.Key("Home", ctrl=True))
+            assert app._input.cursor == 0
+            # Shift+Right twice selects ab, Backspace deletes the selection
+            app.inject_key(tui_module.Key("Right", shift=True))
+            app.inject_key(tui_module.Key("Right", shift=True))
+            assert app._input.selection == (0, 2)
+            app.inject_key(tui_module.Key("Backspace"))
+            assert app._input.text == "c\ndef"
+            # Ctrl+End: document end
+            app.inject_key(tui_module.Key("End", ctrl=True))
+            assert app._input.cursor == len(app._input.text)
+            # Shift+PageUp pages the selection, not the log
+            app.inject_key(tui_module.Key("PageUp", shift=True))
+            assert app._input.selection is not None
+            # Plain Home/End scroll the LOG even with the input focused — the
+            # caret does not move (the owner kept them as log navigation).
+            app._input.drop_selection()
+            before = app._input.cursor
+            app.inject_key(tui_module.Key("Home"))
+            assert app._input.cursor == before
+            app.inject_key(tui_module.Key("End"))
+            assert app._input.cursor == before
+
+    asyncio.run(body())

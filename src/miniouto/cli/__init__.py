@@ -13,6 +13,7 @@ from . import computer as computer_module
 from . import config as config_module
 from . import message as message_module
 from . import provider as provider_module
+from . import session as session_module
 from . import skill as skill_module
 from . import style as style_module
 from . import subagent as subagent_module
@@ -72,6 +73,7 @@ app.add_typer(subagent_module.app, name="subagent")
 app.add_typer(message_module.app, name="message")
 app.add_typer(computer_module.app, name="computer")
 app.add_typer(config_module.app, name="config")
+app.add_typer(session_module.app, name="session")
 app.command("chat", help="Run a single chat turn.")(chat_cmd)
 
 console = Console()
@@ -135,6 +137,8 @@ def status() -> None:
             "styles": style_store.list_styles(),
             "skills": [skill.name for skill in skill_store.list_skills()],
             "sessions": {"this_directory": here_names, "other": other_names},
+            "owners": session_module.live_owners(),
+            "wakes": session_module.live_wake_rows(),
         }
     )
 

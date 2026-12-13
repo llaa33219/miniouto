@@ -929,6 +929,390 @@ def test_focus_does_not_gate_the_editor() -> None:
     assert state.value() == "abc"
 
 
+# ─── TextState: paste and selection ─────────────────────────────────────────
+#
+# The surface the modal layer leans on: a paste is one call (`insert_text`), a
+# selection is a span between an anchor and the caret, and every edit primitive
+# knows about both. These are the editor's OWN rules — pyratatui has neither —
+# so each one is pinned here against what the ChatInput editor already does.
+
+
+def _lshift(code: str) -> Key:
+    """``Shift+code`` — the selection-extending form of a caret key."""
+
+    return Key(code, shift=True)
+
+
+def _typed(state: pt.TextState, *keys: Key) -> pt.TextState:
+    """Feed ``keys`` through ``handle_key`` one at a time and return the state."""
+
+    for key in keys:
+        state.handle_key(key)
+    return state
+
+
+@pytest.mark.parametrize(
+    ("pasted", "value"),
+    [
+        ("plain", "plain"),
+        ("a\r\nb", "a b"),
+        ("a\nb\nc", "a b c"),
+        ("a\rb", "a b"),
+        ("a\tb", "a    b"),
+        ("a\r\n\tb\n", "a     b "),
+        ("", ""),
+    ],
+)
+def test_insert_text_folds_newlines_cr_and_tabs_to_one_line(pasted: str, value: str) -> None:
+    state = pt.TextState()
+    state.focus()
+
+    assert state.insert_text(pasted) is True
+
+    assert state.value() == value
+    assert state.cursor_pos == len(value)
+
+
+def test_insert_text_lands_at_the_caret() -> None:
+    state = pt.TextState("ab")
+    state.handle_key(Key("Left"))
+
+    assert state.insert_text("XY") is True
+
+    assert state.value() == "aXYb"
+    assert state.cursor_pos == 3
+
+
+def test_insert_text_replaces_the_selection() -> None:
+    state = pt.TextState("hello world")
+    _typed(state, *[_lshift("Left")] * 5)
+    assert state.selection == (6, 11)
+    assert state.selected_text == "world"
+
+    assert state.insert_text("there") is True
+
+    assert state.value() == "hello there"
+    assert state.cursor_pos == 11
+    assert state.selection is None
+
+
+def test_insert_text_is_refused_once_the_editor_has_finished() -> None:
+    state = pt.TextState("abc")
+    state.handle_key(Key("Enter"))
+
+    assert state.insert_text("x") is False
+
+    assert state.value() == "abc"
+
+
+def test_a_selection_is_the_sorted_span_between_anchor_and_caret() -> None:
+    state = pt.TextState("hello")
+
+    assert state.selection is None
+    state.handle_key(_lshift("Left"))
+    assert state.selection == (4, 5)
+    assert state.selected_text == "o"
+    _typed(state, _lshift("Left"), _lshift("Left"))
+    assert state.selection == (2, 5)
+    assert state.selected_text == "llo"
+    # A shift the OTHER way shrinks it again — the anchor is the fixed end.
+    state.handle_key(_lshift("Right"))
+    assert state.selection == (3, 5)
+    # ... and walking back onto the anchor has selected nothing.
+    _typed(state, _lshift("Right"), _lshift("Right"), _lshift("Right"))
+    assert state.cursor_pos == 5
+    assert state.selection is None
+
+
+def test_a_selection_growing_forwards_stays_sorted() -> None:
+    state = pt.TextState("abcdef")
+    state.handle_key(Key("Home"))
+    _typed(state, _lshift("Right"), _lshift("Right"))
+
+    assert state.selection == (0, 2)
+
+    state.handle_key(_lshift("Left"))
+    assert state.selection == (0, 1)
+
+
+@pytest.mark.parametrize("code", ["Left", "Right", "Home", "End"])
+def test_an_unshifted_move_collapses_the_selection(code: str) -> None:
+    state = pt.TextState("hello")
+    state.handle_key(_lshift("Left"))
+    assert state.selection is not None
+
+    state.handle_key(Key(code))
+
+    assert state.selection is None
+
+
+def test_shift_home_and_end_select_to_the_line_edges() -> None:
+    state = pt.TextState("hello")
+    state.handle_key(_lshift("Home"))
+
+    assert state.selection == (0, 5)
+    assert state.cursor_pos == 0
+
+    state.handle_key(Key("End"))
+    assert state.selection is None
+
+    state.handle_key(Key("Home"))
+    state.handle_key(_lshift("End"))
+
+    assert state.selection == (0, 5)
+    assert state.cursor_pos == 5
+
+
+@pytest.mark.parametrize("code", ["Backspace", "Delete"])
+def test_backspace_and_delete_remove_the_selection_whole(code: str) -> None:
+    state = pt.TextState("hello world")
+    state.handle_key(Key("Home"))
+    _typed(state, *[_lshift("Right")] * 4)
+    state.handle_key(_lshift("Right"))
+
+    assert state.handle_key(Key(code)) is True
+
+    assert state.value() == " world"
+    assert state.cursor_pos == 0
+    assert state.selection is None
+
+
+def test_a_selection_deleted_backwards_puts_the_caret_at_its_start() -> None:
+    state = pt.TextState("hello")
+    _typed(state, _lshift("Left"), _lshift("Left"))
+
+    assert state.selection == (3, 5)
+    state.handle_key(Key("Backspace"))
+
+    assert state.value() == "hel"
+    assert state.cursor_pos == 3
+
+
+def test_typing_over_a_selection_replaces_it() -> None:
+    state = pt.TextState("hello")
+    _typed(state, _lshift("Left"), _lshift("Left"))
+
+    assert state.handle_key(Key("X")) is True
+
+    assert state.value() == "helX"
+    assert state.cursor_pos == 4
+    assert state.selection is None
+
+
+def test_ctrl_left_and_right_move_a_word() -> None:
+    state = pt.TextState("one two three")
+
+    state.handle_key(Key("Left", ctrl=True))
+    assert state.cursor_pos == 8
+    state.handle_key(Key("Left", ctrl=True))
+    assert state.cursor_pos == 4
+    state.handle_key(Key("Right", ctrl=True))
+    assert state.cursor_pos == 7
+    state.handle_key(Key("Right", ctrl=True))
+    assert state.cursor_pos == 13
+    assert state.value() == "one two three"
+
+
+def test_word_moves_follow_the_kill_word_rule_spaces_then_word() -> None:
+    # The same boundary Ctrl+W uses: skip the spaces, then the word.
+    state = pt.TextState("one two  three")
+    state.handle_key(Key("Home"))
+
+    state.handle_key(Key("Right", ctrl=True))
+    assert state.cursor_pos == 3
+    state.handle_key(Key("Right", ctrl=True))
+    assert state.cursor_pos == 7, "the double space is skipped before the word"
+
+    state.handle_key(Key("Left", ctrl=True))
+    assert state.cursor_pos == 4, "back over the word first, then the spaces"
+
+
+def test_ctrl_word_moves_clear_a_selection() -> None:
+    state = pt.TextState("one two three")
+    state.handle_key(_lshift("Left"))
+    assert state.selection == (12, 13)
+
+    state.handle_key(Key("Left", ctrl=True))
+
+    assert state.selection is None
+    assert state.cursor_pos == 8
+
+
+def test_ctrl_shift_arrows_extend_the_selection_by_words() -> None:
+    state = pt.TextState("one two three")
+
+    state.handle_key(Key("Left", ctrl=True, shift=True))
+    assert state.selection == (8, 13)
+    assert state.cursor_pos == 8
+    state.handle_key(Key("Left", ctrl=True, shift=True))
+    assert state.selection == (4, 13)
+    # ... and forwards from the start.
+    state = pt.TextState("one two three")
+    state.handle_key(Key("Home"))
+    state.handle_key(Key("Right", ctrl=True, shift=True))
+    assert state.selection == (0, 3)
+    state.handle_key(Key("Right", ctrl=True, shift=True))
+    assert state.selection == (0, 7)
+
+
+def test_ctrl_backspace_deletes_the_word_before_the_caret() -> None:
+    state = pt.TextState("one two three")
+
+    assert state.handle_key(Key("Backspace", ctrl=True)) is True
+
+    assert state.value() == "one two "
+    assert state.cursor_pos == 8
+
+
+def test_ctrl_delete_deletes_the_word_after_the_caret() -> None:
+    state = pt.TextState("one two three")
+    state.handle_key(Key("Home"))
+
+    assert state.handle_key(Key("Delete", ctrl=True)) is True
+
+    assert state.value() == " two three"
+    assert state.cursor_pos == 0
+
+
+def test_a_word_deletion_acts_on_the_selection_when_there_is_one() -> None:
+    # The selection wins over the word rule — only the selected span goes.
+    state = pt.TextState("one two three")
+    state.handle_key(Key("Home"))
+    state.handle_key(_lshift("Right"))
+
+    state.handle_key(Key("Delete", ctrl=True))
+
+    assert state.value() == "ne two three"
+    assert state.cursor_pos == 0
+    assert state.selection is None
+
+
+def test_select_all_selects_the_whole_line_and_typing_replaces_it() -> None:
+    state = pt.TextState("ab cd")
+    state.handle_key(Key("Left"))
+
+    state.select_all()
+
+    assert state.selection == (0, 5)
+    assert state.selected_text == "ab cd"
+    assert state.cursor_pos == 5
+
+    state.handle_key(Key("X"))
+
+    assert state.value() == "X"
+    assert state.selection is None
+
+
+def test_clear_selection_collapses_onto_the_caret_and_keeps_the_text() -> None:
+    state = pt.TextState("hello")
+    _typed(state, _lshift("Left"), _lshift("Left"))
+
+    state.clear_selection()
+
+    assert state.selection is None
+    assert state.cursor_pos == 3
+    assert state.value() == "hello"
+
+
+def test_resetting_the_buffer_drops_a_stale_selection() -> None:
+    state = pt.TextState("hello")
+    state.select_all()
+
+    state.set_value("ab")
+    assert state.selection is None
+
+    state.select_all()
+    state.clear_input()
+    assert state.selection is None
+
+    state.set_value("ab")
+    state.select_all()
+    state.reset()
+    assert state.selection is None
+
+
+@pytest.mark.parametrize(
+    ("text", "plant", "key", "value"),
+    [
+        ("hello", _lshift("Right"), Key("Backspace"), "hell"),
+        ("hello world", _lshift("Right"), Key("Backspace", ctrl=True), "hello "),
+        ("hello world", _lshift("Right"), Key("w", ctrl=True), "hello "),
+        ("hello", _lshift("Home"), Key("Delete"), "ello"),
+        ("hello", _lshift("Home"), Key("Delete", ctrl=True), ""),
+    ],
+    ids=["backspace", "ctrl-backspace", "ctrl-w", "delete", "ctrl-delete"],
+)
+def test_an_edit_drops_the_anchor_a_clamped_shifted_move_left_behind(
+    text: str, plant: Key, key: Key, value: str
+) -> None:
+    """A shifted move clamped at the text's edge selects nothing but plants its
+    anchor. The next edit must take that anchor with it: left alone it became a
+    FAKE selection — a Ctrl+W at the end of "hello world" left ``(6, 11)``, a
+    span past the new end of the text whose copy was "".
+    """
+
+    state = pt.TextState(text)
+    if plant.code == "Home":
+        state.handle_key(Key("Home"))
+    # Clamped at the edge the shifted move cannot move the caret, so nothing is
+    # selected — but the anchor is planted where the caret stands.
+    assert state.handle_key(plant) is True
+    assert state.selection is None
+    assert state._anchor is not None
+
+    assert state.handle_key(key) is True
+
+    assert state.value() == value
+    assert state.selection is None
+    assert state.selected_text == ""
+
+
+def test_an_empty_paste_still_removes_the_selection() -> None:
+    """A paste of nothing is still a paste: it replaces the selection, exactly
+    as ``ChatInput.handle_paste("")`` does — the two editors agree."""
+
+    state = pt.TextState("hello")
+    _typed(state, _lshift("Left"), _lshift("Left"))
+    assert state.selection == (3, 5)
+
+    assert state.insert_text("") is True
+
+    assert state.value() == "hel"
+    assert state.selection is None
+
+
+def test_enter_submits_the_line_as_it_stands_and_ignores_the_selection() -> None:
+    # Enter is a submission, not a character: it never substitutes.
+    state = pt.TextState("hello")
+    state.select_all()
+
+    assert state.handle_key(Key("Enter")) is True
+
+    assert state.is_complete() is True
+    assert state.value() == "hello"
+
+
+def test_the_readline_chords_are_unchanged_by_the_selection() -> None:
+    # Ctrl+B/F/H/E still edit one cell; Ctrl+K/U/W still kill — and none of
+    # them leaves a selection pointing into text that is no longer there.
+    state = pt.TextState("one two")
+    _typed(state, Key("b", ctrl=True), Key("b", ctrl=True))
+    assert state.cursor_pos == 5
+    _typed(state, Key("f", ctrl=True), Key("f", ctrl=True))
+    assert state.cursor_pos == 7
+    state.handle_key(Key("h", ctrl=True))
+    assert state.value() == "one tw"
+    state.handle_key(Key("e", ctrl=True))
+    assert state.cursor_pos == 6
+
+    state = pt.TextState("one two")
+    state.handle_key(_lshift("Left"))
+    assert state.selection == (6, 7)
+    state.handle_key(Key("k", ctrl=True))
+    assert state.value() == "one tw"
+    assert state.selection is None
+
+
 # ─── the modal contract, end to end ─────────────────────────────────────────
 
 
@@ -955,6 +1339,158 @@ def test_a_text_input_modal_cancels_to_none() -> None:
     assert modal.result is None
     assert modal.dismissed
 
+
+# ─── the modal contract: paste ───────────────────────────────────────────────
+#
+# The background bug: a paste in a text modal (the provider API-key prompt) went
+# to the chat input UNDER the modal. The editor side of the fix is that every
+# modal has a paste handler — a text modal feeds its input, any other modal
+# swallows the paste — so nothing is ever left for the screen underneath.
+
+
+def test_a_text_input_paste_lands_in_the_buffer() -> None:
+    from miniouto.cli.tui.modals import TextInput
+
+    widget = TextInput()
+
+    assert widget.handle_paste("sk-abc123") is True
+
+    assert widget.value == "sk-abc123"
+    assert widget.cursor_pos == len("sk-abc123")
+
+
+def test_a_text_input_paste_is_folded_to_one_line_and_replaces_the_selection() -> None:
+    from miniouto.cli.tui.modals import TextInput
+
+    widget = TextInput(initial="hello world")
+    widget.handle_key(Key("Home"))
+    for _ in range(5):
+        widget.handle_key(_lshift("Right"))
+    assert widget.value == "hello world"
+
+    assert widget.handle_paste("good\r\nbye\tnow") is True
+
+    assert widget.value == "good bye    now world"
+
+
+@pytest.mark.parametrize(
+    "pasted",
+    ["line one\nline two", "a\r\nb\r\nc", "\n", "enter-looking\n\n", "sk-123\t"],
+)
+def test_a_paste_never_dismisses_a_text_modal_whatever_it_contains(pasted: str) -> None:
+    from miniouto.cli.tui.modals import TextInputModal
+
+    modal = TextInputModal("Provider API key", placeholder="sk-…")
+
+    assert modal.handle_paste(pasted) is True
+
+    assert modal.dismissed is False
+    assert modal.result is None
+    assert "\n" not in modal.value and "\r" not in modal.value and "\t" not in modal.value
+
+
+def test_a_paste_into_a_text_modal_goes_to_its_input_and_enter_still_submits() -> None:
+    from miniouto.cli.tui.modals import TextInputModal
+
+    modal = TextInputModal("Max context window", placeholder="e.g. 128000")
+
+    assert modal.handle_paste("128000") is True
+    assert modal.value == "128000"
+    assert modal.dismissed is False
+
+    modal.handle_key(Key("Enter"))
+
+    assert modal.result == "128000"
+    assert modal.dismissed is True
+
+
+def test_a_paste_into_a_dismissed_text_modal_changes_nothing() -> None:
+    from miniouto.cli.tui.modals import TextInputModal
+
+    modal = TextInputModal("Title", initial="abc")
+    modal.handle_key(Key("Enter"))
+    assert modal.dismissed is True
+
+    # The editor has finished, so it refuses the text — and the modal, already
+    # closed, stays closed with the result it was dismissed with.
+    assert modal.handle_paste("late") is False
+
+    assert modal.result == "abc"
+    assert modal.value == "abc"
+
+
+def test_a_paste_into_the_keys_popup_is_swallowed() -> None:
+    # A modal owns the whole screen: a paste it cannot use is still CONSUMED,
+    # exactly like a click beside the dialog, so it never leaks to the input below.
+    from miniouto.cli.tui.modals import KeyModal
+
+    modal = KeyModal()
+
+    assert modal.handle_paste("must not leak") is True
+
+    assert modal.dismissed is False
+
+
+def test_a_paste_into_a_picker_is_swallowed() -> None:
+    from miniouto.cli.tui.modals import SelectionModal
+
+    modal = SelectionModal("Pick", ["a", "b"], current="a")
+
+    assert modal.handle_paste("must not leak") is True
+
+    assert modal.dismissed is False
+    assert modal.handle_key(Key("Enter")) is True
+    assert modal.result == "a", "the paste must not have moved the pick"
+
+
+def test_the_modal_base_swallows_a_paste_and_only_the_text_modal_overrides_it() -> None:
+    from miniouto.cli.tui.modals import Modal, TextInput, TextInputModal
+
+    # The base class owns the swallow, so every modal has the method.
+    assert "handle_paste" in Modal.__dict__
+    assert Modal.handle_paste(object(), "x") is True  # type: ignore[arg-type]
+    # The two delegations are the whole override chain.
+    assert TextInputModal.handle_paste is not Modal.handle_paste
+    assert TextInput.__dict__["handle_paste"].__doc__ is not None
+    assert TextInputModal.__dict__["handle_paste"].__doc__ is not None
+
+
+def test_the_keys_popup_lists_the_selection_and_paste_bindings() -> None:
+    from miniouto.cli.tui.modals import DEFAULT_KEY_BINDINGS
+
+    rows = list(DEFAULT_KEY_BINDINGS)
+
+    # The new editor rows, spelled exactly as the popup shows them.
+    for row in (
+        ("Shift+Left / Shift+Right", "select text in the prompt"),
+        ("Ctrl+A", "select the whole prompt"),
+        (
+            "Ctrl+Shift+C",
+            "copy the selection (prompt first, else the log)",
+        ),
+        ("Shift+Enter", "newline in the prompt"),
+    ):
+        assert row in rows, row
+    # And the rows that were there before are all still there.
+    for row in (
+        ("Ctrl+P", "open the command palette"),
+        ("Ctrl+L", "clear the log"),
+        ("Esc Esc", "stop the running turn"),
+        ("Ctrl+C", "quit"),
+        ("Tab / Shift+Tab", "cycle the chips"),
+        ("Enter", "open the focused chip · submit the prompt"),
+        ("Esc", "cancel a modal"),
+        ("PageUp / PageDown", "scroll the log a page"),
+        ("Home / End", "scroll the log to top / bottom"),
+        ("Ctrl+Home / Ctrl+End", "caret to document start / end"),
+        ("Shift+Home / Shift+End", "select to line start / end"),
+        ("Up / Down", "move the caret between input rows"),
+        ("Left / Right", "move the caret a character"),
+        ("Ctrl+Left / Ctrl+Right", "move the caret a word"),
+    ):
+        assert row in rows, row
+    # And every binding is listed exactly once.
+    assert len({key for key, _ in rows}) == len(rows)
 
 # ─── Terminal: the real-screen path ─────────────────────────────────────────
 #

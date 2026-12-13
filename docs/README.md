@@ -9,11 +9,11 @@ This directory contains a complete reference for the project. Read [`architectur
 | File | Covers |
 |---|---|
 | [`architecture.md`](./architecture.md) | High-level design: package layout, dependency graph, runtime data flow, key invariants. **Read this first.** |
-| [`cli.md`](./cli.md) | Every CLI command, flag, exit code, and configuration path — `chat` (turn + delegation), `message`, `computer show`, `provider`/`style`/`skill`/`subagent`, TUI. The user-facing surface. |
+| [`cli.md`](./cli.md) | Every CLI command, flag, exit code, and configuration path — `chat` (turn + delegation), `message`, `session status`, `computer show`, `provider`/`style`/`skill`/`subagent`, TUI. The user-facing surface. |
 | [`usage.md`](./usage.md) | **Cookbook of CLI command examples.** chat output modes, provider/style/skill usage patterns, TUI controls, pipeline recipes. |
 | [`automation.md`](./automation.md) | **Non-interactive automation reference.** Alarm monitoring & wakeup (insert / observe / wake, polling loops, liveness markers) and history extraction from session files (`jq` recipes), plus post-install auto-setup, `MINIOUTO_HOME`, chat output parsing, auto-registering providers/styles/skills, CI/Docker/cron patterns. |
 | [`storage.md`](./storage.md) | `~/.miniouto/` filesystem layout, TOML/JSON schemas, style/skills storage, and the project-local `./.miniouto/summary/` tree. The persistence layer. |
-| [`core.md`](./core.md) | Chat loop, `RuntimeConfig` resolution, provider construction, context-window management, the explicit summarization + session hand-off, role mode, the inbox alarm hook, watchdogs, the cross-process inbox and spawn liveness markers. |
+| [`core.md`](./core.md) | Chat loop, `RuntimeConfig` resolution, provider construction, context-window management, the explicit summarization + session hand-off, role mode, the inbox alarm hook, watchdogs, the cross-process inbox, spawn liveness markers, session ownership markers and automatic wake. |
 | [`tools.md`](./tools.md) | The Bash + media + Computer + `continue_session` tools — handlers, schemas, multimodal blocks, the `.art` screen-art channel, and why delegation is a Bash command. |
 | [`styles.md`](./styles.md) | Style document format (tag-as-name grammar: `<outo>` + role tags selected by `chat --role`), the five bundled templates. |
 | [`skills.md`](./skills.md) | Skill discovery from `./skills/` (project-local) and `~/.agents/skills/`, frontmatter schema. |
@@ -37,6 +37,7 @@ src/miniouto/
 │   ├── style.py             # style list/set/add/update/show
 │   ├── skill.py             # skill list/show
 │   ├── subagent.py          # subagent show/set/clear (what `chat --use-subagent-provider` reads)
+│   ├── session.py           # session status [NAME] — owner / wakes / pending / redirect_to (the "is it awake?" read side)
 │   └── tui/                 # the xnano TUI package: app (ChatTUI, run_tui), pt (the compat shim),
 │                            # input, render, theme, graphics, rows, widgets, modals, config, nodes
 ├── core/                    # Chat loop + runtime assembly   → see core.md
@@ -52,12 +53,13 @@ src/miniouto/
 │   ├── runtime.py           # RuntimeConfig, build_runtime (role mode), inbox alarm hook, watchdogs, history repair
 │   ├── summary.py           # explicit summarization contract: the two pinned messages, hand-off state, run contract   → see core.md
 │   ├── inbox.py             # cross-process message inbox (ALARM_HEADER, insert/drain/prune)
-│   └── spawn_state.py       # liveness markers for detached `chat --bg` runs (pid-aware pending_spawns)
+│   ├── owner.py             # session ownership markers (owners/<session>.json): claim / release / owner_alive
+│   └── wake.py              # automatic wake: ensure_wake spawns `chat --alarms -c --name S` when nobody owns the session
 ├── storage/                 # Filesystem persistence         → see storage.md
 │   ├── __init__.py
-│   ├── paths.py             # ROOT, PROVIDERS_FILE, …, ensure_dirs()
+│   ├── paths.py             # ROOT, PROVIDERS_FILE, …, SESSION_INDEX_FILE, ensure_dirs()
 │   ├── providers.py         # Provider dataclass + TOML CRUD (with `source` field)
-│   ├── sessions.py          # SessionData/TurnRecord (schema v2, `cwd`) + JSON CRUD
+│   ├── sessions.py          # SessionData/TurnRecord (schema v2, `cwd`) + JSON CRUD + the derived sessions-index.json lister
 │   ├── settings.py          # Settings dataclass (provider/model/style/session/theme) + TOML CRUD
 │   ├── skills.py            # Skill dataclass + ./skills/ then ~/.agents/skills/ discovery
 │   ├── styles.py            # style CRUD + add_from_repo + record_repo/list_repos + parse_style + SubagentSpec

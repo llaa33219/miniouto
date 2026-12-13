@@ -63,8 +63,8 @@ miniouto/
 ├── logo.svg
 ├── docs/                   # ← this directory
 └── src/miniouto/           # src-layout package
-    ├── cli/                # Typer commands + xnano TUI (chat.py, message.py, computer.py, tui/)
-    ├── core/               # chat loop + runtime (incl. inbox.py, spawn_state.py)
+    ├── cli/                # Typer commands + xnano TUI (chat.py, message.py, session.py, computer.py, tui/)
+    ├── core/               # chat loop + runtime (incl. inbox.py, spawn_state.py, owner.py, wake.py)
     ├── storage/            # filesystem persistence
     ├── tools/              # Bash + media loaders + Computer
     ├── default_style/      # bundled .md prompt templates
@@ -125,7 +125,7 @@ Use `uvx`, not `uv run ruff` — ruff is not in the `[dependency-groups]` in `py
 
 ## Tests
 
-The suite is ~1690 tests and must stay green:
+The suite is ~1880 tests and must stay green (`uv run pytest --collect-only -q` prints the exact count):
 
 ```bash
 uv run pytest
@@ -140,8 +140,11 @@ Where to start reading, in rough order of usefulness as orientation:
 4. `tests/test_message_cli.py`, `tests/test_computer_art.py`, `tests/test_ascii_art.py` — the CLI surfaces.
 5. `tests/test_styles.py` — `parse_style` edge cases (missing `<outo>`, nested tags, legacy `<subagent>`, duplicate names, zero-role styles).
 6. `tests/test_no_call_subagent.py` — guards the deleted in-process delegation tool; keep it passing.
+7. `tests/test_auto_wake.py`, `tests/test_session_index.py`, `tests/test_session_status.py` — the automatic-wake surface: ownership markers, the detached wake spawn and its bounded re-wake chain, the derived `sessions-index.json`, and the "is this session awake?" read side.
 
 `respx` is useful for mocking `httpx` calls to `modelslist.blp.sh` and the style repo fetchers if you extend the suite.
+
+**No test may start a real detached miniouto run.** `tests/conftest.py` installs a guard on `subprocess.Popen` for every test (autouse, before the test body runs): a call with `start_new_session=True` AND a list/tuple argv carrying a consecutive `"-m", "miniouto"` — the exact shape of `core/wake.py:ensure_wake` and `cli/chat.py:_detach` — gets a stand-in object reporting the runner's pid instead of a real child. Without it a test that reaches a spawn by accident would launch a REAL `miniouto chat --alarms -c` that outlives the test, can call a provider, and writes session files and markers into whatever storage the NEXT test is using. Everything else stays real on purpose: `subprocess.run` (the TUI bridge's CLI lane) does not pass `start_new_session`, the TUI chat child's `asyncio.create_subprocess_exec` spawn has no `-m miniouto` in tests, and `test_spawn_state.py` needs a genuinely finished child. A test that wants to inspect the argv installs its own double on top — `conftest` fixtures run first, so a module's autouse fixture wins, never the reverse (see `tests/test_auto_wake.py`). The suite also runs under `pytest-randomly`; a small number of theme/esc timing tests are order- or load-flaky on HEAD independent of any change — rerun them in isolation before treating a red as a regression.
 
 ## Build
 
@@ -258,7 +261,7 @@ For a live session, run the real thing under a pty (`script -q /dev/null miniout
 
 ## Known sharp edges (the easy-to-miss stuff)
 
-1. **Test coverage is uneven.** `tests/` covers inbox, delegation, message CLI, computer art, TUI navigation, styles, the summary hand-off (`test_handoff.py`), and a set of runtime/storage cases, plus the regression suite for the five provider-settings issues (`tests/test_issue_fixes.py`); `tools/bash.py` is still untested. Run `uv run pytest` before assuming a change is safe.
+1. **Test coverage is uneven.** `tests/` covers inbox, delegation, message CLI, computer art, TUI navigation, styles, the summary hand-off (`test_handoff.py`), and a set of runtime/storage cases, plus the regression suite for the five provider-settings issues (`tests/test_issue_fixes.py`); `tools/bash.py` is still untested. Run `uv run pytest` before assuming a change is safe. The automatic-wake trio (`test_auto_wake.py`, `test_session_index.py`, `test_session_status.py`) each run in a private `MINIOUTO_HOME`, because ownership and wake markers are per-installation state — a shared home would let one test's owner suppress another test's wake.
 2. **`tui/` and `utils/` are empty.** They look like package directories but contain no code. Don't add modules there without first deciding whether the contents should be moved into the proper package (TUI lives in the `cli/tui/` package, utilities are scattered).
 3. **`storage/skills.py` is not in `storage/__init__.py`'s `__all__`** — it's imported directly via `from ..storage import skills as skill_store`. Don't add it to `__all__` without auditing the import sites first.
 4. **There is no `continue_loop` tool, and there never should be.** coreouto's termination policy already covers progress updates: a response carrying text AND a tool call keeps the loop going and shows that text, while text with NO tool call is the final answer. So a progress update is just "say something while calling a tool" — the bundled styles and `_fallback_style` state exactly that. An earlier draft taught the model to call a `continue_loop` tool that was never registered, which made it invent calls that never executed; that reference has been removed everywhere (styles, docs, `_fallback_style`).

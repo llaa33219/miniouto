@@ -89,6 +89,7 @@ __all__ = [
     "BACKDROP_ALPHA",
     "CURSOR_BLINK_SECONDS",
     "KEYS_HINT",
+    "KEYS_MAX_ROWS",
     "LIST_MAX_ROWS",
     "NATIVE_DIALECT_LABEL",
     "PALETTE_HINT",
@@ -147,6 +148,11 @@ NATIVE_DIALECT_LABEL = "native SDK"
 
 LIST_MAX_ROWS = 20
 """``#selection-list { max-height: 20 }`` — the list never grows past this."""
+
+KEYS_MAX_ROWS = 24
+"""The Keys popup is a FIXED list, not a scrolling one: every binding must fit
+(title + blank + rows + blank + hint). Sized above the current roster so a new
+binding is never silently cut; the on-screen dialog still caps at 80% height."""
 
 DIALOG_WIDTH = 60
 """``width: 60`` on every ``*-dialog`` container."""
@@ -332,6 +338,27 @@ def _fit(pieces: Iterable[Stripe], width: int, fill: pt.Style) -> StyledLine:
         break
     out.extend(_pad(fill, width - used))
     return out
+
+
+def _split_on_selection(
+    chars: list[str], lo: int, hi: int, span: tuple[int, int], body: pt.Style
+) -> StyledLine:
+    """``chars[lo:hi]`` in ``body`` style, the part inside ``span`` reversed.
+
+    ``span`` is a sorted ``(start, end)`` of character indexes. The run is cut
+    at the selection's edges and only the crossed part is reversed — in the
+    body's own colours, quieter than the caret's solid block. An empty run
+    paints nothing.
+    """
+
+    chosen = body.add_modifier(pt.Modifier.reversed())
+    middle = max(lo, min(hi, span[1]))
+    split = min(middle, max(lo, span[0]))
+    pieces: StyledLine = []
+    for low, high, style in ((lo, split, body), (split, middle, chosen), (middle, hi, body)):
+        if low < high:
+            pieces.append(("".join(chars[low:high]), style))
+    return pieces
 
 
 def _centered(text: str, width: int, style: pt.Style) -> StyledLine:
@@ -638,6 +665,15 @@ class TextInput(Node):
     def handle_key(self, key: Key) -> bool:
         return bool(self.state.handle_key(key))
 
+    def handle_paste(self, text: str) -> bool:
+        """A bracketed paste lands in the buffer — newlines never dismiss the modal.
+
+        ``TextState.insert_text`` folds the text to a single line, so a paste
+        can never read as an Enter press: only the Enter KEY submits.
+        """
+
+        return bool(self.state.insert_text(text))
+
     # ── painting ────────────────────────────────────────────────────────────
     def build_lines(self, width: int, theme: TuiTheme, *, framed: bool = True) -> list[StyledLine]:
         """The tall border plus the text row — or just the row when bare."""
@@ -653,7 +689,7 @@ class TextInput(Node):
         ]
 
     def _content_line(self, width: int, theme: TuiTheme) -> StyledLine:
-        """The text row: the buffer with a reversed block over the cursor cell."""
+        """The text row: the buffer, a reversed selection and the caret's block."""
 
         if width <= 0:
             return []
@@ -676,24 +712,37 @@ class TextInput(Node):
         for char in chars:
             offsets.append(offsets[-1] + cell_len(char))
         cursor_index = max(0, min(self.cursor_pos, len(chars)))
-        if not self.blink_on:
-            start = 0
-            while start < cursor_index and offsets[cursor_index] - offsets[start] >= width:
-                start += 1
-            return _fit([("".join(chars[start:]), body)], width, body)
-
         # Keep the cursor cell visible: scroll the buffer left when the text
         # before the cursor is wider than the row.
         start = 0
         while start < cursor_index and offsets[cursor_index] - offsets[start] >= width:
             start += 1
+        span = self.state.selection
+        if not self.blink_on:
+            if span is None:
+                return _fit([("".join(chars[start:]), body)], width, body)
+            # Blink-off hides the caret's block, never the selection.
+            return _fit(_split_on_selection(chars, start, len(chars), span, body), width, body)
         head = "".join(chars[start:cursor_index])
         tail = "".join(chars[cursor_index:])
         if tail:
             pieces: StyledLine = [(head, body), (tail[0], cursor), (tail[1:], body)]
         else:
             pieces = [(head, body), (" ", cursor)]
-        return _fit(pieces, width, body)
+        if span is None:
+            return _fit(pieces, width, body)
+        # The caret cell is `tail[0]`, or the blank after the text. It keeps its
+        # `cursor` style inside the selection — the one place the next keystroke
+        # lands stays the thing that stands out — so it is NOT reversed again.
+        return _fit(
+            [
+                *_split_on_selection(chars, start, cursor_index, span, body),
+                (tail[0] if tail else " ", cursor),
+                *_split_on_selection(chars, cursor_index + 1, len(chars), span, body),
+            ],
+            width,
+            body,
+        )
 
 
 class SettingRow(Node):
@@ -1038,13 +1087,24 @@ class Modal(Node):
         """
 
         width = max(1, self.border_width - 2 - 2 * self.padding_x)
-        rows = self.content_rows(width, theme or _PLAIN_THEME, LIST_MAX_ROWS)
+        budget = KEYS_MAX_ROWS if isinstance(self, KeyModal) else LIST_MAX_ROWS
+        rows = self.content_rows(width, theme or _PLAIN_THEME, budget)
         return _render_lines(rows)
 
     # ── input ───────────────────────────────────────────────────────────────
     def handle_key(self, key: Key) -> bool:
         if key.code == "Esc":
             self.dismiss(None)
+        return True
+
+    def handle_paste(self, text: str) -> bool:
+        """A modal owns the whole screen, so it swallows every paste.
+
+        Nothing may leak to the chat input underneath — the same rule
+        :meth:`handle_mouse` applies to clicks. A modal with a text field
+        (:class:`TextInputModal`) overrides this and hands the text to it.
+        """
+
         return True
 
     def handle_mouse(self, ev: Mouse) -> bool:
@@ -1383,6 +1443,16 @@ class TextInputModal(Modal):
         elif self.input.is_aborted():
             self.dismiss(None)
         return True
+
+    def handle_paste(self, text: str) -> bool:
+        """A paste goes into the input and never dismisses the modal.
+
+        Only the Enter KEY confirms — pasted newlines are folded to spaces by
+        the editor, so a multi-line paste lands as one line and the dialog
+        stays open for the user to review it.
+        """
+
+        return self.input.handle_paste(text)
 
     def handle_mouse(self, ev: Mouse) -> bool:
         if ev.kind == "down" and self.input.region.contains(ev.x, ev.y):
@@ -2316,11 +2386,16 @@ DEFAULT_KEY_BINDINGS: tuple[tuple[str, str], ...] = (
     ("Enter", "open the focused chip · submit the prompt"),
     ("Esc", "cancel a modal"),
     ("PageUp / PageDown", "scroll the log a page"),
-    ("Home / End", "jump to the log's top / bottom"),
+    ("Home / End", "scroll the log to top / bottom"),
+    ("Ctrl+Home / Ctrl+End", "caret to document start / end"),
+    ("Shift+Home / Shift+End", "select to line start / end"),
    ("Up / Down", "move the caret between input rows"),
     ("Left / Right", "move the caret a character"),
     ("Ctrl+Left / Ctrl+Right", "move the caret a word"),
-    ("Ctrl+Shift+C", "copy the selected text"),
+    ("Ctrl+Shift+C", "copy the selection (prompt first, else the log)"),
+    ("Shift+Left / Shift+Right", "select text in the prompt"),
+    ("Ctrl+A", "select the whole prompt"),
+    ("Shift+Enter", "newline in the prompt"),
 )
 """The app's real bindings, one row per branch ``ChatTUI.handle_key`` takes.
 

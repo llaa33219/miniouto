@@ -1995,17 +1995,21 @@ class TextState:
     from Python, so a duck-typed key could never reach it. The behaviour below
     was read off pyratatui's ``TextState`` one chord at a time.
 
-    Named keys come first, so ``Ctrl+Left`` still moves one cell and
-    ``Ctrl+Backspace`` still deletes; only the ctrl CHORDS are modifier-specific.
+    The named keys come before the ctrl CHORDS, and a named key's modifiers
+    count: Shift turns Left/Right/Home/End into a selection gesture, Ctrl
+    turns an arrow into a word jump and a deletion into a word deletion. The
+    selection — the span between the anchor and the caret — is what the next
+    typed character, paste or deletion acts on.
     """
 
-    __slots__ = ("_cursor", "_focused", "_status", "_value")
+    __slots__ = ("_anchor", "_cursor", "_focused", "_status", "_value")
 
     def __init__(self, initial: str = "") -> None:
         self._value = str(initial)
         self._cursor = len(self._value)
         self._status = PromptStatus.Pending
         self._focused = False
+        self._anchor: int | None = None
 
     # ── focus ───────────────────────────────────────────────────────────────
     def focus(self) -> None:
@@ -2035,6 +2039,7 @@ class TextState:
 
         self._value = str(value)
         self._cursor = len(self._value)
+        self._anchor = None
 
     @property
     def cursor_pos(self) -> int:
@@ -2047,6 +2052,40 @@ class TextState:
 
         self._value = ""
         self._cursor = 0
+        self._anchor = None
+
+    # ── selection ───────────────────────────────────────────────────────────
+    @property
+    def selection(self) -> tuple[int, int] | None:
+        """The selected span as a sorted ``(start, end)``, or ``None``.
+
+        The selection lives between the anchor (where the gesture began) and
+        the caret; a gesture that returned to its anchor has selected nothing.
+        """
+
+        if self._anchor is None or self._anchor == self._cursor:
+            return None
+        return (min(self._anchor, self._cursor), max(self._anchor, self._cursor))
+
+    @property
+    def selected_text(self) -> str:
+        """What :attr:`selection` covers — ``""`` when nothing is selected."""
+
+        span = self.selection
+        if span is None:
+            return ""
+        return self._value[span[0] : span[1]]
+
+    def select_all(self) -> None:
+        """Ctrl+A: select the whole line, caret at its end."""
+
+        self._anchor = 0
+        self._cursor = len(self._value)
+
+    def clear_selection(self) -> None:
+        """Collapse the selection onto the caret, leaving the text untouched."""
+
+        self._anchor = None
 
     # ── status ──────────────────────────────────────────────────────────────
     @property
@@ -2074,6 +2113,7 @@ class TextState:
 
         self._value = ""
         self._cursor = 0
+        self._anchor = None
         self._status = PromptStatus.Pending
 
     # ── input ───────────────────────────────────────────────────────────────
@@ -2093,11 +2133,13 @@ class TextState:
         if code == "Esc":
             self._status = PromptStatus.Aborted
             return True
+        ctrl = bool(getattr(key, "ctrl", False))
+        shift = bool(getattr(key, "shift", False))
         edit = _NAMED_EDITS.get(code)
         if edit is not None:
-            edit(self)
+            edit(self, ctrl=ctrl, shift=shift)
             return True
-        if bool(getattr(key, "ctrl", False)):
+        if ctrl:
             return self._handle_ctrl(code)
         if len(code) == 1 and code.isprintable() and not bool(getattr(key, "alt", False)):
             self._insert(code)
@@ -2116,52 +2158,145 @@ class TextState:
         edit(self)
         return True
 
+    # ── paste ───────────────────────────────────────────────────────────────
+    def insert_text(self, text: str) -> bool:
+        """Paste ``text`` at the caret; returns whether it was consumed.
+
+        Only a pending editor takes it. The text is made single-line first —
+        ``\\r\\n`` is folded to ``\\n``, then every ``\\n`` and lone ``\\r`` becomes a
+        space and every tab four spaces — and a selection is REPLACED by what
+        comes in, the caret landing at the end of the pasted run.
+        """
+
+        if self._status is not PromptStatus.Pending:
+            return False
+        text = text.replace("\r\n", "\n").replace("\n", " ").replace("\r", " ")
+        text = text.replace("\t", " " * 4)
+        # `_insert` replaces the selection itself, and an empty paste still
+        # counts as one: it removes the selection and adds nothing.
+        self._insert(text)
+        return True
+
     # ── the edit primitives ─────────────────────────────────────────────────
     def _insert(self, text: str) -> None:
+        if self.selection is not None:
+            self._delete_selection()
         self._value = self._value[: self._cursor] + text + self._value[self._cursor :]
         self._cursor += len(text)
 
-    def _left(self) -> None:
-        self._cursor = max(0, self._cursor - 1)
+    def _delete_selection(self) -> bool:
+        """Remove the selection and put the caret at its start; ``False`` if none."""
 
-    def _right(self) -> None:
-        self._cursor = min(len(self._value), self._cursor + 1)
+        span = self.selection
+        if span is None:
+            return False
+        start, end = span
+        self._value = self._value[:start] + self._value[end :]
+        self._cursor = start
+        self._anchor = None
+        return True
 
-    def _home(self) -> None:
-        self._cursor = 0
+    def _set_caret(self, index: int, extend: bool = False) -> None:
+        """Move the caret to ``index``, keeping the anchor only when ``extend``.
 
-    def _end(self) -> None:
-        self._cursor = len(self._value)
+        ``extend`` plants the anchor where the caret stands NOW, so the first
+        shifted movement of a gesture is what fixes its fixed end.
+        """
 
-    def _backspace(self) -> None:
+        if extend:
+            if self._anchor is None:
+                self._anchor = self._cursor
+        else:
+            self._anchor = None
+        self._cursor = max(0, min(index, len(self._value)))
+
+    def _word_boundary(self, direction: int) -> int:
+        """The caret offset one WORD away (``-1`` back, ``+1`` forward).
+
+        The same rule ``_kill_word`` uses: skip the spaces, then the word.
+        """
+
+        index = self._cursor
+        if direction < 0:
+            while index > 0 and self._value[index - 1].isspace():
+                index -= 1
+            while index > 0 and not self._value[index - 1].isspace():
+                index -= 1
+            return index
+        while index < len(self._value) and self._value[index].isspace():
+            index += 1
+        while index < len(self._value) and not self._value[index].isspace():
+            index += 1
+        return index
+
+    def _left(self, ctrl: bool = False, shift: bool = False) -> None:
+        self._set_caret(self._word_boundary(-1) if ctrl else self._cursor - 1, extend=shift)
+
+    def _right(self, ctrl: bool = False, shift: bool = False) -> None:
+        self._set_caret(self._word_boundary(1) if ctrl else self._cursor + 1, extend=shift)
+
+    def _home(self, shift: bool = False) -> None:
+        self._set_caret(0, extend=shift)
+
+    def _end(self, shift: bool = False) -> None:
+        self._set_caret(len(self._value), extend=shift)
+
+    def _backspace(self, ctrl: bool = False) -> None:
+        """Backspace: the selection when there is one, else one character back.
+
+        Either way the anchor goes: a span planted by a shifted move that was
+        clamped at the text's edge selected nothing, and keeping its anchor
+        would leave a selection pointing past the new end of the text.
+        """
+
+        if self._delete_selection():
+            return
+        self._anchor = None
+        if ctrl:
+            self._kill_word()
+            return
         if self._cursor > 0:
             self._value = self._value[: self._cursor - 1] + self._value[self._cursor :]
             self._cursor -= 1
 
-    def _delete(self) -> None:
+    def _delete(self, ctrl: bool = False) -> None:
+        """Delete: the selection when there is one, else one character forward.
+
+        The anchor goes with it, for the reason ``_backspace`` gives.
+        """
+
+        if self._delete_selection():
+            return
+        self._anchor = None
+        if ctrl:
+            end = self._word_boundary(1)
+            self._value = self._value[: self._cursor] + self._value[end :]
+            return
         if self._cursor < len(self._value):
             self._value = self._value[: self._cursor] + self._value[self._cursor + 1 :]
 
     def _kill_to_end(self) -> None:
         self._value = self._value[: self._cursor]
+        self._anchor = None
 
     def _kill_all(self) -> None:
         """Ctrl+U: pyratatui empties the WHOLE buffer, not just the left half."""
 
         self._value = ""
         self._cursor = 0
+        self._anchor = None
 
     def _kill_word(self) -> None:
-        """Ctrl+W: drop the spaces, then the word before the caret."""
+        """Ctrl+W / Ctrl+Backspace: drop the spaces, then the word before the caret.
 
-        start = self._cursor
-        while start > 0 and self._value[start - 1].isspace():
-            start -= 1
-        while start > 0 and not self._value[start - 1].isspace():
-            start -= 1
+        The anchor goes too, like every other edit that removes text — a stale
+        one would leave a selection pointing past the new end of the text.
+        """
+
+        start = self._word_boundary(-1)
         self._value = self._value[:start] + self._value[self._cursor :]
         self._cursor = start
-
+        self._anchor = None
     def __str__(self) -> str:
         return f"TextState(value={self._value!r}, cursor={self._cursor}, status={self._status})"
 
@@ -2169,15 +2304,18 @@ class TextState:
         return str(self)
 
 
-_NAMED_EDITS: dict[str, Callable[[TextState], None]] = {
-    "Left": lambda state: state._left(),
-    "Right": lambda state: state._right(),
-    "Home": lambda state: state._home(),
-    "End": lambda state: state._end(),
-    "Backspace": lambda state: state._backspace(),
-    "Delete": lambda state: state._delete(),
+_NAMED_EDITS: dict[str, Callable[..., None]] = {
+    "Left": lambda state, ctrl=False, shift=False: state._left(ctrl=ctrl, shift=shift),
+    "Right": lambda state, ctrl=False, shift=False: state._right(ctrl=ctrl, shift=shift),
+    "Home": lambda state, ctrl=False, shift=False: state._home(shift=shift),
+    "End": lambda state, ctrl=False, shift=False: state._end(shift=shift),
+    "Backspace": lambda state, ctrl=False, shift=False: state._backspace(ctrl=ctrl),
+    "Delete": lambda state, ctrl=False, shift=False: state._delete(ctrl=ctrl),
 }
-"""Named keys that edit. Any OTHER named key (Tab, F1, Up …) is not consumed."""
+"""Named keys that edit, modifier-aware (``handle_key`` passes ``ctrl`` / ``shift``).
+
+Any OTHER named key (Tab, F1, Up …) is not consumed.
+"""
 
 _CTRL_EDITS: dict[str, Callable[[TextState], None]] = {
     "a": lambda state: state._home(),

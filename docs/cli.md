@@ -19,7 +19,7 @@ other command prints rich text.
 ```
 miniouto [--version]
    ├─ (no subcommand)            → TUI mode (cli/tui/app.py:run_tui)
-   ├─ status                     → show current configuration (YAML)
+   ├─ status                     → show current configuration + live owners/wakes (YAML)
    ├─ chat <prompt> [options]    → one-shot chat turn (also the delegation door)
    ├─ config
    │    ├─ show --session NAME                → one session's pin + effective config (YAML)
@@ -51,8 +51,10 @@ miniouto [--version]
    │    ├─ show                               → resolved + override provider/model/reasoning (YAML)
    │    ├─ set [--provider NAME] [--model NAME] [--reasoning TEXT]
    │    └─ clear
-   └─ computer
-        └─ show [PATH] [--plain] [--cols N] [--head N]
+   ├─ computer
+   │    └─ show [PATH] [--plain] [--cols N] [--head N]
+   └─ session
+        └─ status [NAME]                  → one session's owner, live wake runs + queue (YAML)
 ```
 
 > **Naming note:** the catalog commands (`providers`, `models`, `add`) source their data from `https://modelslist.blp.sh` (see `cli/provider.py` importing `core.modelslist as catalog_api`, and the `+ add from catalog…` TUI sentinel). Newly added providers are stored with `source="modelslist"` (`SOURCE_MODELSLIST`). The legacy `SOURCE_LMA = "lma"` value still exists — it is only ever **read**, so an old `providers.toml` keeps catalog behavior; no `lma.blp.sh` request is made. See `docs/modelslist.md`.
@@ -228,6 +230,8 @@ Reads:
 - `storage.styles.list_styles()` → installed style names
 - `storage.skills.list_skills()` → all visible skill names (hidden skills excluded)
 - `storage.sessions.list_sessions_with_meta()` → `(name, cwd, mtime)` per session file, read by parsing the JSON directly (never through `load()`, which would write)
+- `owners/*.json` → the sessions a live process is bound to, kept only when the marker's `pid` is alive (`core/owner.py`; `cli/session.py:live_owners`)
+- `spawn-logs/wake-*.json` → the wake runs going now, kept only when the marker is `running` and its `pid` is alive (`core/wake.py:live_wakes`)
 
 Prints one YAML document (see `cli/_yaml.py`) — the official machine-readable snapshot, parsed by third-party wrappers with `yaml.safe_load`:
 
@@ -256,9 +260,26 @@ sessions:
   - tui-20260723-103412-a1b2c3
   other:
   - old-thing
+owners:
+- session: default
+  pid: 48213
+  kind: tui
+  started: '2026-12-13T05:00:00'
+wakes:
+- id: wake-20261213-050101-a1b2c3
+  session: old-thing
+  pid: 48302
+  started: '2026-12-13T05:01:01'
 ```
 
 Always exits 0 (no error states). A session's `cwd` is stamped from the launch directory on its **first** turn only, so the grouping means "the directory this session was created in", not "wherever it was last used". The `subagent.model` value is the resolved subagent `provider/model` when `settings.subagent_provider` or `settings.subagent_model` is set, or `same as outo (<provider>/<model>)` when it inherits. This trio is the **global default** a delegated run inherits — every `chat --role <tag>` run that carries no `--pm` and asks for the subagent profile (`--use-subagent-provider`) uses it.
+
+`owners` and `wakes` are the **"is anything awake?"** half of the snapshot — the answer to "did somebody wake up to READ the queued messages", which is a fact about OTHER processes and so is read back from the marker files they leave. Both are plain lists (empty on a fresh install, never missing or `null`) and both list only what is **live right now**:
+
+- `owners` — one row per session a live process is **bound** to, i.e. whose own loop drains the inbox (a running TUI, or a one-shot `chat` turn mid-run). Read from `owners/<session>.json` (`core/owner.py`); a marker whose `pid` is gone — a crashed owner — is **not** an owner. Row keys: `session`, `pid`, `kind` (`tui` or `chat`), `started`. The marker's `boot` field is internal (it lets a process recognise its own stale marker) and is deliberately not reported.
+- `wakes` — one row per **wake run going now**: a detached `miniouto chat --alarms -c --name <session>` that automatic wake spawned to drain the queue into a turn. Read from the `spawn-logs/wake-<id>.json` markers (`core/wake.py:live_wakes`). A wake whose process died, or that already finished (`done`/`error`/`stopped`), is **not** awake. An ordinary `chat --bg` run shares the marker scheme but is **not** a wake and is not listed — it answers a different question (see `core/spawn_state.py:pending_spawns`). Row keys: `id`, `session`, `pid`, `started`.
+
+A session in **neither** list is asleep: its inbox fills and nothing reads it until the next insert (which spawns a wake) or a manual `chat --alarms -c`. The two keys are appended after the original ten, so a wrapper that reads `status` by key is unaffected; for one session in detail use [`session status`](#miniouto-session-status-name).
 
 ---
 
@@ -561,7 +582,7 @@ Foreground runs the turn in this process and prints it (session marker, loop eve
   The last line is `No alarm configured — check the status file.` when no `--alarm-session` was given. A liveness marker is written first (`spawn-logs/<id>.json`), and the child re-enters through the **hidden** `--bg-child` / `--job-id` flags and adopts that same id, start time, and log path rather than minting new bookkeeping. `--bg` together with `--bg-child` is an exit-1 error.
 - Both paths share one body: the child runs the foreground code and stamps the marker `done` / `error` / `stopped`, exiting 1 on a non-`done` status.
 
-The child's completion arrives later as one inbox message (above). It is delivered mid-turn by the `BEFORE_LLM_CALL` inbox hook if a turn is running, and otherwise it simply **waits in the queue** until the next wakeup — the TUI's 1 s poll, or `miniouto chat --alarms -c --name <session>`. Nothing polls on the launcher's behalf. `core/spawn_state.py`'s marker is the separate on-disk record a *monitor* reads to know which detached runs are still going.
+The child's completion arrives later as one inbox message (above). It is delivered mid-turn by the `BEFORE_LLM_CALL` inbox hook if a turn is running. Otherwise **automatic wake** (`core/wake.py:ensure_wake`, called by `_deliver_alarm` right after the insert) detaches `miniouto chat --alarms -c --name <session>` when no live process owns the receiving session — so an unowned session answers on its own; a live owner (a TUI, a chat turn) suppresses the spawn because its own loop delivers. The TUI's 1 s poll and the manual `miniouto chat --alarms -c --name <session>` still work as before. Nothing polls on the launcher's behalf. `core/spawn_state.py`'s marker is the separate on-disk record a *monitor* reads to know which detached runs are still going; `miniouto status` / `miniouto session status [NAME]` show the live owners and wake runs.
 
 ---
 
@@ -599,6 +620,49 @@ messages:
 ### `message clear [--session NAME] [--yes]`
 
 Drains (and thereby discards) every pending message of the session. Prompts for confirmation unless `--yes`; prints `no pending messages` when the inbox is empty.
+
+---
+
+## `miniouto session ...`
+
+File: `cli/session.py`. Sub-app `app = typer.Typer(help="Inspect who owns a session and whether it is awake.")`.
+
+The **"is this session awake?"** surface. Automatic wake (`core/wake.py`) made one question matter more than it used to: not "did the message arrive" (an insert always lands) but "did somebody wake up to **read** it". The answer is a fact about OTHER processes, so it cannot be held in memory — it is read back from the marker files they leave (`owners/<session>.json`, `spawn-logs/wake-<id>.json`). `miniouto status` shows every owner and every wake at once; this command answers for ONE session and adds its queue and redirect pointer.
+
+**Read-only.** It writes no marker and creates nothing — not a session file, not an inbox directory, not an owner claim. Asking about a name makes no claim that the name is real.
+
+### `session status [NAME]`
+
+Prints one YAML document:
+
+```yaml
+session: default
+owner:
+  pid: 48213
+  kind: tui
+  started: '2026-12-13T05:00:00'
+wakes:
+- id: wake-20261213-050101-a1b2c3
+  session: default
+  pid: 48302
+  started: '2026-12-13T05:01:01'
+pending: 2
+redirect_to: ''
+```
+
+| Key | Meaning |
+|---|---|
+| `session` | The name asked about |
+| `owner` | The live process **bound** to the session — `{pid, kind, started}`, or `null` when nobody is. `kind` is `tui` or `chat`. A marker whose `pid` is gone (a crashed owner) reads as `null`. The marker's `boot` field is internal and is not reported |
+| `wakes` | The **wake runs going now** for this session, oldest first — `[{id, session, pid, started}]`, `[]` when none. A wake whose process died, or that finished (`done`/`error`/`stopped`), is not awake and is not listed |
+| `pending` | How many messages are waiting in this session's inbox. Counted by listing the directory; nothing is consumed |
+| `redirect_to` | The session continuing this one after a summary hand-off, or `''`. **Reported, never followed** — this command describes the session it was asked about, so the pointer's *target* owner is deliberately not borrowed |
+
+- `NAME` defaults to `settings.session`, which always names a session (an empty `NAME` is the same as omitting it). A session that **does not exist** is not an error: exit 0 with `owner: null` and `pending: 0`.
+- A session with `owner: null` and `wakes: []` is **asleep**: its inbox fills and nothing reads it until the next insert (which spawns a wake) or a manual `chat --alarms -c`. `owner` set means the owner's own loop is the delivery; a non-empty `wakes` means a wake run is already draining the queue, so a further insert will not spawn a second one.
+- An ordinary `chat --bg` run shares the marker scheme but is **not** a wake and is not listed under `wakes` — its transcript lives in its own `spawn-…` session, and the question it answers is "is that delegated run still going" (`core/spawn_state.py:pending_spawns`).
+
+Always exits 0.
 
 ---
 
@@ -917,7 +981,7 @@ The catalog commands (`provider providers`, `provider models`, `provider add`) a
 
 ## Output conventions
 
-**Listing commands emit YAML.** `status`, `config show`, `provider providers/models/list`, `skill list`, `style list`, `subagent show`, and `message list` print exactly one YAML document on stdout and nothing else — no banner, no comment, no rich markup. That output is the **official machine interface**: third-party CLI wrappers (a TUI wrapper, a script) parse it with `yaml.safe_load`. All six go through one helper, `cli/_yaml.py:emit_yaml/print_yaml`, whose dump options are part of the contract — `allow_unicode=True`, `sort_keys=False` (the schema's key order stands), `default_flow_style=False` (block style), `width=100` (long text folds), and multiline strings as literal `|` block scalars. Errors of these commands go to **stderr** (rich ✗ text) with exit 1, so the stdout lane never carries anything but YAML.
+**Listing commands emit YAML.** `status`, `config show`, `provider providers/models/list`, `skill list`, `style list`, `subagent show`, `message list`, and `session status` print exactly one YAML document on stdout and nothing else — no banner, no comment, no rich markup. That output is the **official machine interface**: third-party CLI wrappers (a TUI wrapper, a script) parse it with `yaml.safe_load`. They all go through one helper, `cli/_yaml.py:emit_yaml/print_yaml`, whose dump options are part of the contract — `allow_unicode=True`, `sort_keys=False` (the schema's key order stands), `default_flow_style=False` (block style), `width=100` (long text folds), and multiline strings as literal `|` block scalars. Errors of these commands go to **stderr** (rich ✗ text) with exit 1, so the stdout lane never carries anything but YAML.
 
 **Mutation commands keep their rich text.** `✓` (green) — success; `✗` (red) — failure; `!` (yellow) — warnings (e.g. provider overwrite); `orange3` — loop events in `ConsoleEventSink` (tool calls, intermediate responses). The final answer is written as plain stdout with a `------finish------` marker (no rich color). `message insert` keeps printing the bare message id (wrappers parse it), and `message clear` keeps its confirmation wording.
 
@@ -932,6 +996,7 @@ cli/__init__.py ──┬─→ cli/_yaml.py    ─→ yaml (the shared emitter:
                   ├─→ cli/subagent.py ─→ storage.providers, storage.settings, cli/_yaml
                   ├─→ cli/message.py  ─→ core.inbox, storage.settings, cli/_yaml
                   ├─→ cli/computer.py ─→ storage.paths, tools.ascii_art
+                  ├─→ cli/session.py  ─→ core.{inbox,owner,wake,spawn_state}, storage.{sessions,settings}, cli/_yaml
                   ├─→ cli/chat.py     ─→ core.{chat,events,inbox,spawn_state,runtime,summary}, storage.{paths,settings,styles,sessions,session_config}
                   └─→ cli/tui/ (app)  ─→ cli/tui/bridge.py (the subprocess lane: [sys.executable, -m, miniouto] + YAML parsing),
                                        display reads of core.{chat,events,inbox,modelslist}, core.providers,

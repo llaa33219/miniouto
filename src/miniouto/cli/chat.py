@@ -56,7 +56,7 @@ from pathlib import Path
 
 import typer
 
-from ..core import inbox, spawn_state, summary
+from ..core import inbox, owner, spawn_state, summary, wake
 from ..core.chat import ChatOptions, run_chat
 from ..core.events import ConsoleEventSink, LoopEvent
 from ..core.inbox import ALARM_HEADER
@@ -278,6 +278,11 @@ def _apply_handoff(
     if not quiet:
         sys.stdout.write(f"{handoff_marker(handoff)}\n------{handoff.new_session}------\n")
         sys.stdout.flush()
+    # The ownership marker moves with the work: this process no longer drains
+    # the summarized session's inbox, and from here on it IS what drains the
+    # new one's — a message writer must see the live owner in the right place.
+    owner.release(opts.session)
+    owner.claim(handoff.new_session, owner.CHAT)
     if publish_session:
         settings_store.update(session=handoff.new_session)
     if state is not None:
@@ -644,7 +649,11 @@ def _alarm_text(
 
 
 def _deliver_alarm(
-    run: _Run, *, status: str, answer: str, continued: summary.Handoff | None = None
+    run: _Run,
+    *,
+    status: str,
+    answer: str,
+    continued: summary.Handoff | None = None,
 ) -> None:
     if run.alarm_session is None:
         return
@@ -677,6 +686,100 @@ def _deliver_alarm(
             "return_path": str(run.path) if run.path is not None else None,
         },
     )
+    _ensure_wake_announcing(alarm_session)
+
+
+# A wake run re-checks its inbox before it exits, because a message can land
+# while its own turn is running — after the drain that built the prompt, before
+# the process is gone. The chain is bounded: a queue that is still there after
+# this many chained wakes is left for the operator, with a note on the marker.
+MAX_REWAKE_CHAIN = 3
+
+
+def _ensure_wake_announcing(session: str) -> None:
+    """`wake.ensure_wake` for `session`, saying so on stderr when a run is spawned.
+
+    The line is what makes an automatic wake visible to whoever ran the command
+    that inserted the message — without it a session would simply start
+    answering on its own. It goes to stderr, never stdout: stdout is the
+    caller's data lane (`-a` is the answer alone, `--with-session` the session
+    marker and the answer), and a human sentence there would break every
+    wrapper parsing it.
+    """
+
+    job_id = wake.ensure_wake(session)
+    if job_id is not None:
+        typer.secho(f"Wake → session '{session}' (no live owner; spawned {job_id})", err=True)
+
+
+def _rewake_before_exit(run: _Run, status: str) -> str | None:
+    """A wake run's exit check: chain one more wake when its inbox is not empty.
+
+    Only a wake run (`core/wake.py`) does this — an ordinary run answers and
+    dies, and its queued messages are the next wakeup's business
+    (`tests/test_chat_wakeup.py`). The wake run is about to leave, so it does
+    not drain the queue itself (that would be the forbidden self-wait); it asks
+    `ensure_wake` for the NEXT run and goes.
+
+    Its own marker still says `running` here, and that is exactly what the
+    duplicate check refuses — so the marker is finished FIRST and the next wake
+    is requested after. `_complete` then re-stamps the same status, which is
+    idempotent. Its OWNERSHIP marker is let go in the same place, for the
+    same kind of reason: `ensure_wake` reads a live owner as the delivery,
+    and this process (which claimed the session in `_run_foreground`) is
+    about to stop being one.
+
+    A run that did not finish cleanly (`status` is not `done`) chains nothing:
+    the turn failed, so the messages are still there, and re-spawning a wake
+    that just failed is a retry loop with nobody to stop it. They wait for the
+    operator instead.
+
+    Returns the note to leave on the marker when the chain gave up, else `None`
+    (the caller stamps it AFTER `_complete`, whose own `finish_marker` would
+    otherwise overwrite it).
+    """
+
+    if not wake.is_wake(run.job_id) or status != _STATUS_DONE:
+        return None
+    if inbox.pending_count(run.session) == 0:
+        return None
+    depth = wake.chain_depth(run.job_id)
+    if depth >= MAX_REWAKE_CHAIN:
+        return (
+            f"gave up after {depth} chained wake(s); messages remain in session "
+            f"'{run.session}' — run `miniouto chat --alarms -c --name {run.session}`"
+        )
+    finish_marker(run.job_id, _STATUS_DONE, finished=_iso(_now()))
+    # The ownership marker goes the same way, for the same reason: this run
+    # claimed `run.session` in `_run_foreground`, and `ensure_wake` reads a
+    # live owner as "somebody will drain it" — which is THIS process, about
+    # to exit. Released here, the successor is spawned; `_run_foreground`'s
+    # own `finally` release is then a no-op on a marker already gone. The
+    # give-up branch above keeps the claim: no successor is asked for there.
+    owner.release(run.session)
+    job_id = wake.ensure_wake(run.session, depth=depth + 1)
+    if job_id is not None:
+        typer.secho(f"Wake → session '{run.session}' (chained; spawned {job_id})", err=True)
+    return None
+
+
+def _stamp_note(job_id: str, note: str) -> None:
+    """Leave `note` in the wake run's log, the file its marker points at.
+
+    `SpawnMarker` has no note field and `spawn_state` is not this layer's to
+    extend; the log is the marker's own free-form companion (`marker.log`) and
+    is where everything else this run said already lives.
+    """
+
+    marker = spawn_state.read_marker(spawn_state.marker_path(job_id))
+    if marker is None or not marker.log:
+        return
+    try:
+        Path(marker.log).parent.mkdir(parents=True, exist_ok=True)
+        with Path(marker.log).open("a", encoding="utf-8") as log:
+            log.write(f"\n{note}\n")
+    except OSError:
+        pass  # the note is diagnostic; losing it must not fail the exit
 
 
 def _complete(
@@ -1091,6 +1194,22 @@ def _run_foreground(run: _Run) -> None:
         sys.stdout.flush()
 
     state = ChainState(session=run.session, contract=_register_run_contract(run))
+    # This process is bound to `run.session` for as long as the turn runs: the
+    # marker is what tells a message writer "somebody is awake here, do not
+    # spend a wake run". A failed claim (another live owner) is ignored — the
+    # session still works, and that owner's loop is the delivery.
+    owner.claim(run.session, owner.CHAT)
+    try:
+        _run_owned(run, state, quiet=quiet)
+    finally:
+        # `state.session`, not `run.session`: a summarization hand-off may have
+        # moved the run, and the marker must be released where it was last set.
+        owner.release(state.session)
+
+
+def _run_owned(run: _Run, state: ChainState, *, quiet: bool) -> None:
+    """The turn itself, run while this process holds `run.session`'s marker."""
+
     if not run.delegated:
         try:
             _print_answer(
@@ -1159,6 +1278,7 @@ def _run_delegated(run: _Run, state: ChainState, *, quiet: bool) -> None:
     final = replace(run, session=state.session)
     if final.session != run.session:
         write_marker(_marker(final))
+    note = _rewake_before_exit(final, status)
     _complete(
         final,
         status,
@@ -1166,6 +1286,8 @@ def _run_delegated(run: _Run, state: ChainState, *, quiet: bool) -> None:
         quiet=quiet,
         continued=state.transitions[0] if state.transitions else None,
     )
+    if note is not None:
+        _stamp_note(run.job_id, note)
     # The run's ONE finish marker, printed after everything the run owes and
     # immediately before it returns: nothing may follow it.
     _print_answer(answer, quiet=quiet, finish=True, sink=state.last_sink)

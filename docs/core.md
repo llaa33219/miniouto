@@ -18,6 +18,8 @@ The `core/` subpackage is where the agent loop is wired together. It is a thin o
 | `reasoning.py` | ~230 | Resolves reasoning choices into provider-native request kwargs from modelslist `reasoning_options`; UI picker helpers |
 | `runtime.py` | ~400 | `RuntimeConfig`, `build_runtime` (incl. role mode), inbox alarm hook, watchdogs, history repair |
 | `spawn_state.py` | ~130 | File-based liveness markers for detached `chat --bg` runs (`SpawnMarker`, pid-aware `pending_spawns`) |
+| `owner.py` | ~200 | Session ownership markers (`~/.miniouto/owners/<session>.json`): `claim` / `release` / `owner_alive` / `read_owner` — the advisory "a live process will drain this inbox" record automatic wake reads |
+| `wake.py` | ~330 | Automatic wake (`ensure_wake`): the writer-side guarantee that an inserted message gets a reader — detaches a `chat --alarms -c --name <s>` run when the session has no live owner; `wake_in_flight`, `live_wakes` |
 | `summary.py` | ~330 | The explicit summarization contract: the two pinned messages, `SUMMARY_FORMAT_SPEC`, `Handoff` state, the run-contract slot |
 
 ## Data flow at the core layer
@@ -487,7 +489,74 @@ Delivery is at-least-once (the unlink happens after the parse, so a crash re-del
 | `pending_spawns(session) -> list[SpawnMarker]` | Every marker of `session` still claiming `running`, sorted by id |
 | `read_marker(path)` | Parse one marker; missing or corrupt content yields `None`, never a raise |
 
-A monitor's whole rule is `pending_spawns(session)` — non-empty means "something may still write an alarm into this session's inbox". Nothing inside `miniouto chat` waits on it: a run answers its prompt, prints one `------finish------` and exits, and the queued alarm is delivered by the next wakeup (`chat --alarms -c`, or the TUI's poll). The filter is pid-aware, so it keeps only markers whose process is still alive (`is_pid_alive`; an unknown pid counts as alive). **Liveness is a promise, not a proof**: a SIGKILLed run never calls `finish_marker`, so its marker would say `running` forever — the pid probe is what makes that harmless for a monitor.
+A monitor's whole rule is `pending_spawns(session)` — non-empty means "something may still write an alarm into this session's inbox". Nothing inside `miniouto chat` waits on it: a run answers its prompt, prints one `------finish------` and exits, and the queued alarm is delivered by the next wakeup (`chat --alarms -c`, the TUI's poll, or — since automatic wake exists — the wake the *writer* of that alarm spawned; see `core/wake.py` below). The filter is pid-aware, so it keeps only markers whose process is still alive (`is_pid_alive`; an unknown pid counts as alive). **Liveness is a promise, not a proof**: a SIGKILLed run never calls `finish_marker`, so its marker would say `running` forever — the pid probe is what makes that harmless for a monitor.
+
+A **wake run** uses the same marker scheme with its own job-id prefix: `spawn-logs/wake-<ts>-<hex>.json` (a chained wake carries `#<depth>` after the hex). It is not a `--bg` run — `pending_spawns` filters on `alarm_session` and a wake arms no alarm, so it never appears there; `core/wake.py:live_wakes` is the reader for wakes.
+
+## `core/owner.py` — session ownership markers
+
+A session's inbox is a queue anybody may write to and nobody is obliged to read. Before a writer walks away it must answer "will somebody drain this?" — and that is a fact about OTHER processes (a running TUI polls its own inbox, a one-shot `chat` drains mid-turn through the `BEFORE_LLM_CALL` hook), so it cannot live in memory. It lives in a small marker file instead: one JSON document per owned session under `~/.miniouto/owners/<session>.json`, written by the process that owns the session and removed by the same process when it lets go.
+
+```json
+{
+  "session": "default",
+  "pid": 48213,
+  "boot": "3f9a…c2",            // minted ONCE per process (uuid4) — see below
+  "kind": "tui",                // "tui" | "chat"
+  "started": "2026-12-13T05:00:00"
+}
+```
+
+| Symbol | Purpose |
+|---|---|
+| `Owner` | Frozen `(session, pid, boot, kind, started)` — one marker as read back from disk |
+| `OWNERS_DIR` / `marker_path(session)` | `ROOT/owners` / `owners/<session>.json` |
+| `CHAT = "chat"` / `TUI = "tui"` | The two owner kinds |
+| `claim(session, kind) -> bool` | Record THIS process as owner; `False` (and nothing written) when another **live** process holds the session; an existing own-and-current claim is a no-op that keeps its original `started` |
+| `release(session)` | Unlink the marker, but only when it is this process's own (pid AND boot match) — another process may have claimed since |
+| `owner_alive(session) -> bool` | Is a live process bound to `session` right now? No marker, an unreadable marker, a dead pid, or this process's own STALE marker all read as `False` |
+| `read_owner(session)` | Parse the marker; missing, corrupt or malformed yields `None` — never raises |
+
+Two fields make a marker a claim rather than a guess:
+
+- **`pid`** — the owning process. A dead pid means no owner, however recent the marker looks (the same `spawn_state.is_pid_alive` probe the detached-run markers use).
+- **`boot`** — a uuid minted ONCE per process (`_BOOT`). A pid alone is not a handle: the OS recycles pids, and a marker left by a crashed owner would come back as a false "alive" the moment an unrelated process is handed that number — worst case this very interpreter, re-run with the old pid. `boot` is what lets a process recognise its OWN stale marker (same pid, other boot) and read it as unowned. A pid recycled to some *unrelated* process remains the one known false-positive (the same one `spawn_state` documents): it costs a message that waits for a wake nobody spawns, bounded by an operator running `chat --alarms -c`.
+
+**`claim` is deliberately not a lock.** Two processes may both believe they own a session; the inbox tolerates it (one consumer unlinks first, the other simply sees nothing), and refusing a second TUI or a second `chat` run would be a far worse failure than a doubled drain. A `False` is therefore never an error for the caller — the session still works, it is merely not the one a message writer would wake. Writes are atomic (tmp + `os.replace`) and a marker that could not be written only costs a redundant wake run.
+
+## `core/wake.py` — automatic wake
+
+When nobody is bound to a session, an inserted message used to wait for the next manual wakeup (`chat --alarms -c`) — for a session nobody is looking at, that could be forever. `ensure_wake` closes that gap from the **writer's** side: it is called right after a message is inserted and makes sure the queue gets a reader.
+
+| Symbol | Purpose |
+|---|---|
+| `ensure_wake(session, *, depth=0) -> str \| None` | Make sure `session`'s queued messages get a reader; returns the wake id, or `None` when no wake was needed or none could be spawned. **Never raises** |
+| `wake_argv(session, job_id)` | The detached command line: `sys.executable -m miniouto chat --alarms -c --name <session> --bg-child --job-id <id>` |
+| `WAKE_PREFIX = "wake-"` / `is_wake(job_id)` | How a wake run's marker is told apart from a `--bg` run's |
+| `new_job_id(depth=0)` | `wake-<YYYYMMDD-HHMMSS>-<6hex>`, plus `#<depth>` for a chained wake — sortable by construction, collision-free |
+| `chain_depth(job_id)` | How many wakes precede this one in its chain (`0` for an unchained wake); the chain's bound travels in the job id because each run is a fresh process that inherits nothing else |
+| `wake_in_flight(session) -> bool` | Is a wake for `session` already going — marker `running` AND pid alive? A finished marker, or one whose process died, does not count (a crashed wake must not block the next message forever) |
+| `live_wakes(session=None) -> list[SpawnMarker]` | The list form of `wake_in_flight`, for a reader that must SHOW what is awake (`miniouto status`, `miniouto session status`); `None` answers for the whole installation; oldest first. Read-only |
+| `_forward_queued(chain, final)` | Move every queued message along a redirect chain into the final session's inbox (a file RENAME, so a message is in one inbox or the other and never in neither) |
+
+`ensure_wake` does one of five things:
+
+1. the session has a **live owner** (`owner.owner_alive`) → nothing, because that owner's own loop is the delivery;
+2. the session file does not exist → nothing, because `--alarms` refuses a session that was never written;
+3. a wake run for this session is **already going** → nothing, so a burst of messages costs one wake run and not one per message;
+4. the queue is **empty** → nothing, because `--alarms` on an empty inbox is a no-op turn anyway, and the race is real (another drainer may have taken the messages between the insert and this call);
+5. otherwise it detaches ONE `miniouto chat --alarms -c --name <session>` run — the very command an operator would type — which drains the queue into a turn and exits.
+
+The order inside step 5 is load-bearing: **marker first, process second.** `wake_in_flight` is the only thing that keeps a burst at one wake, and it reads the `spawn-logs/wake-<id>.json` marker — writing it BEFORE `Popen` (with `pid=None`, which `is_pid_alive` reads as alive) closes the gate before any process exists, so two writers inserting at the same instant cannot both pass it and drain one inbox twice. The detach itself is the `cli/chat.py:_detach` pattern rebuilt here rather than imported (`core` must not depend on `cli`): its own session and FILE stdio only, because `tools/bash.py` kills process groups and pipe holders and a wake run must outlive the process that inserted the message. If `Popen` fails the marker is closed as `error` at once — left `running` with no pid it would read as a live wake forever and block the session's next insert for good.
+
+**A summarized session is woken at the FINAL session of its redirect chain.** `--alarms` refuses a summarized session's own name (exit 0, NO drain), so a wake spawned there would end without reading the message. Every gate above is therefore asked about `resolve_redirect(session)`'s final name, and the chain's queued files are renamed into that inbox first (`_forward_queued`) — the head of a chain drains the whole chain, but the final session drains only itself, so without the move a message inserted directly into a summarized session would sit there through a wake that never sees it.
+
+Two rules hold the whole thing together:
+
+- **A wake is spawned by the writer, never by the run.** The one-shot contract ("a run answers and it dies", `tests/test_chat_wakeup.py`) forbids a run waiting on its own inbox; it says nothing about the process that just INSERTED a message making sure somebody reads it. The one exception is a wake run's OWN exit check — `cli/chat.py:_rewake_before_exit` finds a message that arrived mid-turn and, instead of draining it itself (the forbidden self-wait), asks for the NEXT wake run (`depth + 1`) and leaves. `MAX_REWAKE_CHAIN = 3` bounds the chain; past it the queue is left for the operator with a note appended to the run's log. A run that did not finish cleanly chains nothing.
+- **A failed wake must never fail the delivery.** The message is already on disk — that is the durable part. Everything here is best effort: any error is swallowed and reported as "no wake", so `message insert` still exits 0 and the message still waits for a manual wakeup.
+
+The hook lives in the **CLI delivery layer**, not in `core/inbox.py`: `cli/chat.py:_deliver_alarm` (a delegated run's completion alarm), `cli/message.py`'s `insert` (except a TUI interjection — `kind=user --source tui` — whose TUI poll delivers), and a spawned run is announced on **stderr** (`Wake → session '<s>' (no live owner; spawned <id>)`), never on the stdout data lane. `inbox.insert` stays a pure storage primitive.
 
 ## `core/repetition.py` — repetition watchdog
 
@@ -555,7 +624,7 @@ The role prompt is one of the specs built by `_resolve_both_styles`, expanded by
 
 ### `_make_alarm_hook(session, on_messages=None)`
 
-The `BEFORE_LLM_CALL` hook that drains the **cross-process inbox** into the live message list, **mid-turn**. The session it drains is `runtime.session`, resolved directly from `ChatOptions.session` via `ChatOverrides.session`; the published `settings.session` is only a fallback when no turn selected one. A **delegated** run thus drains its own inbox without ever rewriting the global active session. When no turn is active the delivery path is different and lives outside this hook: the TUI polls its session's inbox every second (`ChatTUI._deliver_pending_messages`) and starts a turn whose prompt IS the joined message text, and `miniouto chat --alarms -c [--name <s>]` does the same explicitly — drained queue as the prompt, `-c` mandatory, the named session required to exist, an empty inbox a no-op — see AGENTS.md invariant 16. A plain one-shot `chat` **never waits**: `run_turn_chain` is one turn plus hand-off transitions, so anything queued afterwards stays in the queue for the next wakeup. Registered **before** the watchdog's `capture_messages` hook, so the supervisor's live message list already carries the delivered messages.
+The `BEFORE_LLM_CALL` hook that drains the **cross-process inbox** into the live message list, **mid-turn**. The session it drains is `runtime.session`, resolved directly from `ChatOptions.session` via `ChatOverrides.session`; the published `settings.session` is only a fallback when no turn selected one. A **delegated** run thus drains its own inbox without ever rewriting the global active session. When no turn is active the delivery path is different and lives outside this hook: the TUI polls its session's inbox every second (`ChatTUI._deliver_pending_messages`) and starts a turn whose prompt IS the joined message text, and `miniouto chat --alarms -c [--name <s>]` does the same explicitly — drained queue as the prompt, `-c` mandatory, the named session required to exist, an empty inbox a no-op — and, when nobody owns the session, `core/wake.py:ensure_wake` spawns that same wakeup by itself right after the insert, so an idle session is woken without a poll — see AGENTS.md invariant 16. A plain one-shot `chat` **never waits**: `run_turn_chain` is one turn plus hand-off transitions, so anything queued afterwards stays in the queue for the next wakeup. Registered **before** the watchdog's `capture_messages` hook, so the supervisor's live message list already carries the delivered messages.
 
 - **No depth gate.** The inbox is per-session, not per-actor, so any run bound to that session consumes it.
 - `inbox.drain(session or "default")`, join the texts with a blank line, and append **one** `co.Message(role="user")` to the live `messages` list, so the very next `provider.create` already carries it.
@@ -688,10 +757,13 @@ Returns a `RuntimeConfig` with `subagent_provider`/`subagent_model`/`subagent_re
 | `core/inbox.py` | `INBOX_DIR/<session>/<ts>-<6hex>.json` | Cross-process message hand-off: one atomically-renamed file per pending message | Insert validates (kind/text/meta) and raises `ValueError`; `drain` never raises — corrupt files are renamed `.bad` |
 | `core/chat.py` | `session_store.begin_turn/update_turn_events/update_history/prune_turn_events/finish_turn`, `session_store.load` | JSON session persistence (schema v2, incremental) | Load is tolerant (never raises); write failures swallowed (`_TurnPersister`, `_finish_turn`) |
 | `core/spawn_state.py` | `SPAWN_LOG_DIR/<id>.json` | Liveness marker for a detached `--bg` run, read by a monitor (nothing in `chat` waits on it) | Written atomically; `read_marker` never raises (missing/corrupt → `None`) |
+
+| `core/owner.py` | `ROOT/owners/<session>.json` | Session ownership marker (`{session, pid, boot, kind, started}`) — the advisory "a live process will drain this inbox" record, written by the owner and removed by it on release | Written atomically (tmp + `os.replace`); a failed write is swallowed (it only costs a redundant wake); `read_owner` never raises (missing/corrupt → `None`) |
+| `core/wake.py` | `SPAWN_LOG_DIR/wake-<id>.json` (+ the child's `.log`) + detached `Popen` | Automatic wake: the marker is written BEFORE the process (gating duplicates), then `python -m miniouto chat --alarms -c --name <s> --bg-child --job-id <id>` is detached with file stdio and `start_new_session=True`; `_forward_queued` renames a redirect chain's queued inbox files into the final session | `ensure_wake` never raises — a failed spawn closes its marker as `error` and reports "no wake"; the insert that triggered it is unaffected |
 | `core/chat.py` | `_run_with_watchdog` → `agent.call(prompt, history=...)` | LLM call (network to configured provider) | Caught locally for diagnostics, re-raised |
 | `core/chat.py` | `LOG_DIR/failure-<session>.log` (always) + `_fail_console.print(...)` (unless `quiet_diagnostics`) | Human-readable failure diagnostics: error line, last ≤5 tool calls, traceback | Log append is best-effort (`OSError` swallowed); stderr write is skipped for a TUI |
 
-No file I/O directly inside `core/` — all disk access is delegated to `storage/` (providers, settings, sessions, styles, skills) and `tools/registry.py`.
+No file I/O directly inside `core/` — all disk access is delegated to `storage/` (providers, settings, sessions, styles, skills) and `tools/registry.py`. Session and config state is what that delegation is about: the cross-process **inbox and marker** files (`core/inbox.py`'s `inbox/<session>/`, `core/spawn_state.py`'s and `core/wake.py`'s `spawn-logs/`, `core/owner.py`'s `owners/<session>.json`) are written by `core/` directly, best-effort and never raised over.
 
 ## Error & exception patterns
 

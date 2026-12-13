@@ -21,14 +21,17 @@ All paths are rooted at `~/.miniouto/` and can be overridden via the `MINIOUTO_H
 │   └── coding-ultra.md            # force-refreshed from src/miniouto/default_style/coding-ultra.md
 ├── sessions/
 │   └── <name>.json               # conversation history per session
+├── sessions-index.json           # DERIVED lister index for sessions/ (core of `list_sessions_with_meta`); rebuildable
 ├── subagent-results/
 │   └── <id>-<YYYY-MM-DD-HH-MM>.md   # one markdown file per finished delegated `chat` run
 ├── inbox/
 │   └── <session>/                # cross-process messages (core/inbox.py)
 │       └── <YYYYMMDD-HHMMSSffffff>-<6hex>.json
+├── owners/                       # created on the first claim, not by ensure_dirs()
+│   └── <session>.json            # ownership marker: the live process bound to drain that session (core/owner.py)
 ├── spawn-logs/
-│   ├── <id>.json                 # liveness marker for a detached `chat --bg` run (core/spawn_state.py)
-│   └── <id>.log                  # that run's stdout+stderr (only for --bg)
+│   ├── <id>.json                 # liveness marker — `chat --bg` runs (core/spawn_state.py) and automatic wake runs, `wake-<id>` (core/wake.py)
+│   └── <id>.log                  # that run's stdout+stderr (only for --bg and wake runs)
 ├── computer-screens/
 │   └── <screen>-<YYYY-MM-DD-HH-MM-SS>.art   # screen captures from the Computer tool
 │       (+ matching .png siblings for screenshots)  # newest 100 files kept (MAX_CAPTURE_FILES), oldest pruned per write
@@ -67,10 +70,11 @@ INBOX_DIR          = ROOT / "inbox"
 SPAWN_LOG_DIR      = ROOT / "spawn-logs"
 COMPUTER_SCREENS_DIR = ROOT / "computer-screens"
 SESSION_CONFIG_DIR  = ROOT / "session-config"
+SESSION_INDEX_FILE  = ROOT / "sessions-index.json"   # DERIVED — rebuilt on demand, never hand-edited
 ```
 
 `ensure_dirs()` (called by the CLI root callback before every command):
-1. Creates `ROOT`, `STYLE_DIR`, `SESSION_DIR`, `SUBAGENT_RESULTS_DIR`, `LOG_DIR`, `INBOX_DIR`, `SPAWN_LOG_DIR`, `COMPUTER_SCREENS_DIR`, `SESSION_CONFIG_DIR` if missing.
+1. Creates `ROOT`, `STYLE_DIR`, `SESSION_DIR`, `SUBAGENT_RESULTS_DIR`, `LOG_DIR`, `INBOX_DIR`, `SPAWN_LOG_DIR`, `COMPUTER_SCREENS_DIR`, `SESSION_CONFIG_DIR` if missing. It does **not** create `owners/` (the first `core/owner.py:claim` does) nor `sessions-index.json` (the first session listing builds it) — both are on-demand artifacts, and a missing one is simply rebuilt.
 2. For every `*.md` in the bundled `src/miniouto/default_style/` package data, overwrites the matching `STYLE_DIR/<name>.md` with the current bundled content **whenever the content differs** — bundled templates are force-refreshed, so editing a bundled style in place does not survive a reinstall/relaunch. To customize a bundled style, copy it to a new name. Files whose names do not match a bundled template are left untouched.
 
 ## File format schemas
@@ -243,7 +247,7 @@ Delegated run 'editor' (id: a1b2c3) finished (status: done).
 Result file: /home/luke/.miniouto/subagent-results/a1b2c3-2026-07-23-10-34.md — read this file (e.g. with `cat`) to see what it produced.
 ```
 
-With no `--return` there is no file and the alarm carries the answer inline instead, capped at `MAX_ALARM_ANSWER_CHARS = 4000`. The alarm is a **synthetic user message**: it lands in `inbox/<session>/`, and the `BEFORE_LLM_CALL` hook (`core/runtime.py:_make_alarm_hook`) appends the drained text to the live coreouto message list, so it reaches `Response.messages` and therefore the session's `history`. Its first line is the single-source-of-truth constant `core.inbox.ALARM_HEADER`.
+With no `--return` there is no file and the alarm carries the answer inline instead, capped at `MAX_ALARM_ANSWER_CHARS = 4000`. The alarm is a **synthetic user message**: it lands in `inbox/<session>/`, and the `BEFORE_LLM_CALL` hook (`core/runtime.py:_make_alarm_hook`) appends the drained text to the live coreouto message list, so it reaches `Response.messages` and therefore the session's `history`. Its first line is the single-source-of-truth constant `core.inbox.ALARM_HEADER`. That mid-turn path only exists while a turn is running; when the receiver is idle — the common case, since the run that delegated the work has usually already exited — `cli/chat.py:_deliver_alarm` follows the insert with `core/wake.py:ensure_wake`, which spawns a detached `miniouto chat --alarms -c --name <session>` run unless the session has a live owner (`owners/<session>.json`) or a wake already in flight (`spawn-logs/wake-<id>.json`).
 
 ### `inbox/<session>/<YYYYMMDD-HHMMSSffffff>-<6hex>.json`
 
@@ -266,7 +270,7 @@ The cross-process message inbox (`core/inbox.py`) — the durable hand-off from 
 
 ### `spawn-logs/<id>.json` and `spawn-logs/<id>.log`
 
-Liveness markers (`core/spawn_state.py`) for runs started with `miniouto chat --bg`, written next to the run's stdio log. The marker exists because an in-memory registry inside the *launching* process cannot tell another process whether that run is still going to alarm it.
+Liveness markers (`core/spawn_state.py`) for runs started with `miniouto chat --bg`, written next to the run's stdio log. The marker exists because an in-memory registry inside the *launching* process cannot tell another process whether that run is still going to alarm it. **Automatic wake runs use the same two files** with a job id of the form `wake-<YYYYMMDD-HHMMSS>-<6hex>` (a chained wake: `…#<depth>`): `role`, `style` and `return_path` are empty and `pid` is `null` for the instant between the marker write and `Popen` returning. The spawner (`ensure_wake`) writes the session into BOTH `alarm_session` and `session`; the wake run then re-writes its own marker as it works (`cli/chat.py:_marker`), and there `alarm_session` is empty — a wake arms no alarm. Either field names the session for a reader (`core/wake.py:_targets`). A wake's marker is written **before** its process starts (`core/wake.py:ensure_wake`) — that ordering is what stops two concurrent inserts from each spawning a wake — and it is finished by the run itself like any other.
 
 ```json
 {
@@ -286,7 +290,57 @@ Liveness markers (`core/spawn_state.py`) for runs started with `miniouto chat --
 
 Writes are atomic (tmp + `os.replace`) and `read_marker` never raises — a missing or corrupt marker yields `None`. `pending_spawns(session)` filters on `alarm_session`, returning every marker of that session still claiming `running` AND still backed by a live pid — that is the read API for "something may yet write an alarm here", and it is what a **monitor** reads (nothing in `miniouto chat` waits on it; a run returns and dies). The marker's separate `session` field is the run's own session, which is how a receiver of a completion alarm finds the transcript the run wrote (`cli/chat.py:_alarm_text` also names it on a `Session:` line). **Liveness is a promise, not a proof**: a SIGKILLed run never calls `finish_marker`, so its marker would say `running` forever — the pid check is what stops that, since `is_pid_alive` drops a marker whose process is gone (an unknown pid counts as alive, so an unanswerable question never silently releases a watcher). A pid is not a handle: a recycled pid keeps that marker pending as long as the unrelated process lives.
 
-`<id>.log` is the detached process's combined stdout+stderr. `_detach` opens it as `stdout=` and passes `stderr=subprocess.STDOUT`, which is what frees the child from any pipe and lets it outlive the `Bash` call that started it.
+`<id>.log` is the detached process's combined stdout+stderr. `_detach` opens it as `stdout=` and passes `stderr=subprocess.STDOUT`, which is what frees the child from any pipe and lets it outlive the `Bash` call that started it. A wake run's log is the same file for its own run, and it is where a chain that gave up leaves its note (`gave up after N chained wake(s); messages remain in session '<s>' — run \`miniouto chat --alarms -c --name <s>\``).
+
+### `owners/<session>.json`
+
+The session **ownership marker** (`core/owner.py`) — one file per session that a live process is currently bound to and draining. It is the fact automatic wake needs and cannot hold in memory: writer and owner are separate processes, so "will somebody read what I just inserted?" has to be answered from disk.
+
+```json
+{
+  "session": "default",
+  "pid": 48213,
+  "boot": "9d1f4c2e7b8a4f0d9e3a6c5b2f1e0d4c",
+  "kind": "tui",
+  "started": "2026-12-13T05:00:00"
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `session` | `str` | The session name (redundant with the filename stem) |
+| `pid` | `int` | The owning process. A dead pid means **no owner**, however recent the marker looks — a non-integer is rejected and reads as unowned |
+| `boot` | `str` | A uuid minted **once per process**. The OS recycles pids, so a marker left by a crashed owner that later shares this process's pid must still read as "not mine"; `boot` is what tells the two apart. Internal — it is never reported by `miniouto status` / `session status` |
+| `kind` | `str` | `"tui"` (the running TUI, which polls its inbox every second) or `"chat"` (a one-shot `chat` run, mid-turn) |
+| `started` | `str` | Local time, second resolution, when the claim was first written (a re-claim by the same process keeps the original) |
+
+- **Who writes it.** The process that owns the session: the TUI in `ChatTUI._pin_session` (and it releases the previous session there; a refused claim is retried on each poll tick while nobody holds the session), and a one-shot `chat` in `cli/chat.py:_run_foreground` for the length of its turn. A summarization hand-off moves the claim to the new session. It is removed by the same process when it lets go — the TUI's `run_tui` `finally` and the chat run's `finally`.
+- **Advisory, not a lock.** `claim` against a live owner returns `False` and writes nothing; the caller carries on regardless. Two live processes may both believe they own a session, and the inbox's one-consumer rule is what keeps that harmless. Nothing here ever refuses a second TUI or a second `chat`.
+- **Liveness is read, never trusted.** `owner_alive(session)` is `False` for a missing marker, an unreadable one, a dead pid, and for this process's own *stale* marker (same pid, other `boot`). Corrupt content never raises: an unparseable file is simply unowned, because an unreadable marker must never turn into a refusal to deliver.
+- The directory is created by the first claim, not by `ensure_dirs()`. Deleting the whole directory is safe — it only costs a redundant wake run per session.
+
+### `sessions-index.json`
+
+A **derived** index that makes listing sessions cheap (`storage/sessions.py:list_sessions_with_meta`). The session files are the only source of truth; the index is a cache that can be deleted at any time and is rebuilt by the next listing.
+
+```json
+{
+  "version": 1,
+  "dir_mtime_ns": 1765582800123456789,
+  "entries": {
+    "default": {"cwd": "/home/luke/miniouto", "mtime": 1765582799.5, "redirect_to": ""},
+    "tui-20260723-103412-a1b2c3": {"cwd": "/home/luke/miniouto", "mtime": 1765582800.1, "redirect_to": "cont-20260723-105900-3f9ab2"}
+  }
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `version` | `int` | `INDEX_VERSION = 1`. Any other value makes the whole index invalid, so a future format change only costs one rebuild |
+| `dir_mtime_ns` | `int` | `sessions/`'s `st_mtime_ns`, sampled **before** the scan that produced the entries. A directory's mtime moves when a file is created, deleted or renamed into it — which is how a session added or removed by another process is detected |
+| `entries` | `dict` | One row per session file, keyed by name: `cwd` (launch directory, `""` when absent), `mtime` (the file's `st_mtime`), `redirect_to` (the summarization pointer, `""` when none). `list_sessions_with_meta()` returns `(name, cwd, mtime)` from here, mtime-descending |
+
+**How a listing uses it.** `list_sessions_with_meta()` reads the index and trusts it only when **both** checks pass: the stored `dir_mtime_ns` equals the directory's current `st_mtime_ns`, and the number of entries equals the number of `*.json` files (`os.scandir`, no file reads). Otherwise — no index, a mismatch, a corrupt document, a wrong `version` — it falls back to a direct scan of every session file and atomically rebuilds the index (tmp + `os.replace`, the tmp file suffixed with the pid so two rebuilds cannot clobber each other). A session file rewritten **in place** does not move the directory's mtime, which is exactly why `save()` patches its own entry right after its own atomic replace, and why `clear()` drops its entry; `begin_turn` / `finish_turn` / `set_redirect` all go through `save()`, so they keep the index fresh without a rescan. Both updates are **best-effort**: a failed index write is swallowed and never fails the save, and a `save` made before any index exists leaves it absent for the next listing to build. On a 605-session store the cold scan took 10.38 s; the warm listing takes 1.89 ms. The listing still never calls `ensure_dirs()` — a read-only picker must not write.
 
 ### `computer-screens/<screen>-<YYYY-MM-DD-HH-MM-SS>.art`
 
@@ -399,6 +453,7 @@ The `<outo>` tag is required (or the whole document is treated as the outo promp
 | `STYLE_DIR` | `Path` | `ROOT/style` |
 | `STYLE_REPOS_FILE` | `Path` | `ROOT/style_repos.toml` (repo URLs recorded by `style add`) |
 | `SESSION_DIR` | `Path` | `ROOT/sessions` |
+| `SESSION_INDEX_FILE` | `Path` | `ROOT/sessions-index.json` — the derived session lister index (see `storage.sessions`). Not a `paths.py` constant: `owners/` is derived in `core/owner.py` as `paths.ROOT / "owners"` |
 | `SUBAGENT_RESULTS_DIR` | `Path` | `ROOT/subagent-results` — where a finished delegated `chat` run writes its answer file |
 | `LOG_DIR` | `Path` | `ROOT/logs` — one `failure-<session>.log` per session with a failed turn |
 | `INBOX_DIR` | `Path` | `ROOT/inbox` — per-session cross-process message directories |
@@ -503,6 +558,7 @@ class ProviderConfig:            # six keys; "" = follow the global default at r
 
 ```python
 SCHEMA_VERSION = 2
+INDEX_VERSION = 1     # sessions-index.json — the DERIVED lister index (see below), not the session schema
 
 @dataclass
 class TurnRecord:                # one user→assistant exchange + its loop events
@@ -525,17 +581,21 @@ class SessionData:
 |---|---|---|
 | `path_for(name)` | `Path` | |
 | `load(name)` | `SessionData` | empty on missing/corrupt; migrates v1 files on the fly |
-| `save(name, data)` | `None` | full envelope rewrite, **atomic** (tmp file + `os.replace`) so a force-kill mid-write never leaves torn JSON |
+| `save(name, data)` | `None` | full envelope rewrite, **atomic** (tmp file + `os.replace`) so a force-kill mid-write never leaves torn JSON. Right after the replace it patches that session's entry in `sessions-index.json` (best-effort — a failed index write never fails the save). `begin_turn` / `finish_turn` / `set_redirect` all go through here, so they keep the index fresh too |
 | `begin_turn(name, prompt)` | `None` | append a `status="running"` turn; reaps any stale running turn (dead writer) to `"interrupted"` first; stamps `SessionData.cwd` from `INVOCATION_CWD` **only if it is still empty** |
 | `update_turn_events(name, events)` | `None` | rewrite the running turn's events — called on nearly every loop event (throttled in `core/chat.py`) |
 | `update_history(name, history)` | `None` | persist a sanitized mid-loop history snapshot for crash resumption |
 | `prune_turn_events(name, msg_refs)` | `int` | drop the recorded events carrying any of those `msg_ref`s, sweeping **every** turn (a repair can cut a message from an earlier turn of a resumed session, whose events live only in the file); returns how many went, and saves only when something was removed |
 | `finish_turn(name, *, prompt, assistant, status, events, history)` | `None` | stamp the running turn `"done"`/`"interrupted"`; `history=None` keeps the on-disk (incrementally persisted) transcript |
 | `create(name)` | `None` | touch an empty session (no-op if the file exists) |
-| `clear(name)` | `None` | deletes the file |
+| `clear(name)` | `None` | deletes the file, then drops its entry from the index (best-effort) |
 | `list_sessions()` | `list[str]` | sorted by name |
 | `list_sessions_by_mtime()` | `list[str]` | most recently written first (TUI picker order) |
-| `list_sessions_with_meta()` | `list[(str, str, float)]` | `(name, cwd, mtime)`, mtime-descending. Parses the session JSON **directly** instead of calling `load()`, because `load()` calls `ensure_dirs()` and would force-write the five bundled style files — a read-only picker must never write. Missing / unreadable / unparseable files yield `("", 0.0)` |
+| `list_sessions_with_meta()` | `list[(str, str, float)]` | `(name, cwd, mtime)`, mtime-descending. Served from the derived `sessions-index.json` when it matches `sessions/` — same `dir_mtime_ns` AND the same number of `*.json` files — otherwise a direct scan of the session files that rebuilds the index (missing, stale, corrupt or wrong `version`). Never calls `load()` or `ensure_dirs()`, because `load()` calls `ensure_dirs()` and would force-write the five bundled style files — a read-only picker must never write. Missing / unreadable / unparseable files yield `("", 0.0)`. See [`sessions-index.json`](#sessions-indexjson) |
+| `_read_index()` | `tuple[dict, int] \| None` | Parse the index; `None` when missing, corrupt, or `version` is not `INDEX_VERSION` |
+| `_write_index(entries, dir_mtime_ns)` | `None` | Atomic index write (tmp suffixed with the pid + `os.replace`); failures are swallowed |
+| `_rebuild_index(dir_mtime_ns)` | `dict` | Full scan of `sessions/*.json` (`_scan_session_file` per file) that refreshes the index; stamped with the `dir_mtime_ns` sampled *before* the scan |
+| `_update_index_entry(name, data, path)` / `_remove_index_entry(name)` | `None` | The two incremental edits, called from `save()` / `clear()`; both no-ops when no valid index exists yet |
 | `set_redirect(name, target) -> bool` | `bool` | stamp `redirect_to` on an existing session (False for a missing session or a self-reference; an empty target clears); also `_forward_inbox` — move the session's pending inbox files to the target so a pre-hand-off alarm is not stranded |
 | `resolve_redirect(name) -> (str, list[str])` | `(final, chain)` | follow `redirect_to` links to the final session; the chain names every hop from `name`; stops at a cycle / self-reference / missing successor / `REDIRECT_MAX_CHAIN = 64` |
 | `redirect_chain(name)` | `list[str]` | the chain half of `resolve_redirect`, for redirect notices |

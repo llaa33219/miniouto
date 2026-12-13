@@ -58,7 +58,7 @@ from rich.cells import cell_len
 from rich.text import Text
 
 from ... import __version__, paths_runtime
-from ...core import inbox, summary, update_check
+from ...core import inbox, owner, summary, update_check
 from ...core import modelslist as catalog_api
 from ...core.chat import run_chat, shutdown_turn_loop
 from ...core.events import (
@@ -1544,10 +1544,29 @@ class ChatTUI:
         --active-session``) — the TUI never writes storage directly.
         """
 
+        # The ownership marker moves with the pin: this TUI is from here on the
+        # process that drains ``name``'s inbox (the 1 s poll), and it is no
+        # longer the one draining the previous session's. A refused claim (a
+        # live owner already holds ``name``) is ignored — the poll still works,
+        # it simply is not the owner a message writer would see.
+        if self._session_name not in (None, name):
+            owner.release(self._session_name)
+        owner.claim(name, owner.TUI)
         self._session_name = name
         self._session_assigned = True
         self._chat_started = True
         self._publish_session(name)
+
+    def release_session_ownership(self) -> None:
+        """Give up this TUI's ownership marker (the process is exiting).
+
+        Releases the session the conversation is PINNED to. The pre-pin
+        fallback (``_unassigned_inbox``) is a private queue no other process
+        writes to and was never claimed, so it needs no release.
+        """
+
+        if self._session_assigned and self._session_name is not None:
+            owner.release(self._session_name)
 
     def _publish_session(self, name: str) -> None:
         """Publish the active-session pointer through the CLI (a worker).
@@ -1834,6 +1853,17 @@ class ChatTUI:
         if code == "Esc":
             self.action_escape_pressed()
             return True
+        # The input editor owns the MODIFIED navigation keys while it is
+        # focused: Ctrl+Home/End jump the document, Shift+Home/End select to the
+        # line edges, Shift+PageUp/Down page the selection. PLAIN Home/End and
+        # PageUp/Down keep their log-scroll meaning at every focus — the owner
+        # pinned that — so they fall through to the scroll actions below.
+        if (
+            self._focused is self._input
+            and (ctrl or shift)
+            and (code in ("Home", "End") or (shift and code in ("PageUp", "PageDown")))
+        ):
+            return bool(self._input.handle_key(key, self))
         if code == "PageUp":
             self.action_page_up()
             return True
@@ -2019,6 +2049,20 @@ class ChatTUI:
         self.screen.clear_selection()
 
     def _route_paste(self, text: str) -> bool:
+        """Route one paste by the SAME rule as a key: a modal owns the screen.
+
+        Regression: a paste went to ``self._focused`` whatever was on top, so
+        pasting while a modal was open dropped the text into the chat input
+        UNDER the modal — invisible, and then sent with the next prompt. The
+        modal gets it now; a modal that cannot take a paste still SWALLOWS it
+        (the screen is its, nothing may leak to the layer below).
+        """
+
+        if isinstance(self.screen, Modal):
+            handler = getattr(self.screen, "handle_paste", None)
+            if handler is None:
+                return True
+            return bool(handler(text))
         handler = getattr(self._focused, "handle_paste", None)
         if handler is not None:
             return bool(handler(text))
@@ -2030,7 +2074,53 @@ class ChatTUI:
         self._reset_rows()
         self._logo_shown = False
 
+    def _modal_selection_text(self) -> str | None:
+        """The modal on top's own selection, or ``None`` when it has none.
+
+        Only :class:`~.modals.TextInputModal` holds a text selection (on its
+        ``input.state``, the readline editor). A modal with no text field — the
+        Keys popup, the palette, a picker — answers ``None`` so the caller
+        falls through to the log-selection path.
+        """
+
+        state = getattr(getattr(self.screen, "input", None), "state", None)
+        picked = getattr(state, "selection", None)
+        if picked is None:
+            return None
+        return str(getattr(state, "selected_text", ""))
+
+    def _drop_modal_selection(self) -> None:
+        """Collapse the modal on top's own selection (nothing when it has none)."""
+
+        state = getattr(getattr(self.screen, "input", None), "state", None)
+        drop = getattr(state, "clear_selection", None)
+        if callable(drop):
+            drop()
+
     def action_copy_text(self) -> None:
+        """Ctrl+Shift+C: copy what the TOP layer has selected.
+
+        A modal owns the screen, so its selection is asked first — the chat
+        input's selection lives on the layer UNDER the modal and is left
+        exactly as it was while the modal is up. With no modal the chat input's
+        own selection wins: it is what the user just dragged out with
+        Shift+arrows, and it lives on the widget rather than in the screen's
+        log-selection table. Whatever is left is the log's selection.
+        """
+
+        if isinstance(self.screen, Modal):
+            picked = self._modal_selection_text()
+            if picked is not None:
+                self.copy_to_clipboard(picked)
+                self._drop_modal_selection()
+                return
+        else:
+            picked = getattr(self._input, "selection", None)
+            if picked is not None:
+                start, end = picked
+                self.copy_to_clipboard(self._input.text[start:end])
+                self._input.drop_selection()
+                return
         text = self.screen.get_selected_text()
         if text:
             self.copy_to_clipboard(text)
@@ -3106,6 +3196,15 @@ class ChatTUI:
         if self._busy or self._delivery_in_flight:
             return
         session = self._inbox_session()
+        # A pin whose claim was REFUSED is retried here, and only when nobody
+        # holds the session: `_pin_session` ignores a live owner's refusal
+        # (the hand-off case — the chat child still owns the new session for
+        # a moment), and once that owner is gone the session is unowned while
+        # this TUI keeps polling it. Every later external insert would then
+        # spawn a wake that drains the inbox against this poll. The liveness
+        # check is what keeps a tick from writing a marker it already owns.
+        if self._session_assigned and not owner.owner_alive(session):
+            owner.claim(session, owner.TUI)
         # The SUBMIT path resolves the summarization redirect before doing
         # anything (see `on_chat_input_submitted`); the wakeup path must too,
         # or a wakeup child pointed at a summarized session is refused by the
@@ -4768,6 +4867,10 @@ def run_tui() -> None:
     except KeyboardInterrupt:  # pragma: no cover - the signal handler wins first
         pass
     finally:
+        # This process is leaving: no poll will drain the pinned session's
+        # inbox any more, so the marker that said otherwise must go — the
+        # message writers' wake checks rely on it reading "no owner" now.
+        app.release_session_ownership()
         # `Terminal.__enter__` opens the alt screen and `__exit__` closes it
         # (verified on a pty: exactly one ?1049h and one ?1049l), so that pair
         # belongs to the context and this is the ONLY other writer — it covers

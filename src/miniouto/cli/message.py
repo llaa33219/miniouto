@@ -16,12 +16,15 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
-from ..core import inbox
+from ..core import inbox, wake
 from ..storage import settings as settings_store
 from ._yaml import print_yaml
 
 app = typer.Typer(help="Insert and inspect pending session messages.")
 console = Console()
+# Human-facing notices go to stderr: stdout's single line is the message id, a
+# wrapper's data lane.
+console_err = Console(stderr=True)
 
 
 def _fail(message: str) -> typer.Exit:
@@ -69,6 +72,29 @@ def insert_cmd(
     except ValueError as exc:
         raise _fail(str(exc)) from exc
     console.print(message_id)
+    # The message is on disk; whether anybody READS it is the wake's business.
+    # A TUI interjection is the one exception: the TUI owns its session and
+    # its own poll delivers, so a wake run here would race that poll for the
+    # same message.
+    if not (kind == inbox.USER_KIND and source == _TUI_SOURCE):
+        _ensure_wake_announcing(session)
+
+
+# How the TUI labels the interjections it inserts (`cli/tui/app.py`).
+_TUI_SOURCE = "tui"
+
+
+def _ensure_wake_announcing(session: str) -> None:
+    """`wake.ensure_wake` for `session`, reporting a spawned run on stdout.
+
+    The id printed above is the command's one machine-readable line, so the
+    wake notice goes to stderr: a wrapper parsing `insert`'s output must never
+    read a human sentence where it expects an id.
+    """
+
+    job_id = wake.ensure_wake(session)
+    if job_id is not None:
+        console_err.print(f"Wake → session '{session}' (no live owner; spawned {job_id})")
 
 
 @app.command("list")

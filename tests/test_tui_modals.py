@@ -506,7 +506,97 @@ def test_the_cursor_blinks_between_the_block_and_the_bare_cell() -> None:
     assert "ab" in first and "ab" in second
 
 
-# ── ProviderSettingsPopup: rows, values, order ──────────────────────────────
+def _reversed_text(line: list[tuple[str, Any]]) -> str:
+    """The characters one content row paints REVERSED — the selection highlight.
+
+    The caret's own cell is NOT in here: it keeps its solid-primary style, so
+    the two helpers below answer "what is selected" and "where is the caret"
+    separately.
+    """
+
+    return "".join(text for text, style in line if "REVERSED" in repr(style))
+
+
+def _cursor_text(line: list[tuple[str, Any]]) -> str:
+    """The one cell painted in the solid caret style (``""`` while blink is off)."""
+
+    return "".join(text for text, style in line if "BOLD" in repr(style))
+
+
+def _input_row(modal: TextInputModal) -> list[tuple[str, Any]]:
+    return modal.input.build_lines(SCREEN.width, MINIOUTO_THEME, framed=False)[0]
+
+
+def test_a_selection_in_the_text_input_is_painted_reversed() -> None:
+    # Shift+Left twice over "hello" selects "lo" with the caret on the first
+    # "l". That cell is the caret's own block; the "o" beside it is reversed in
+    # the body's colours — quieter than the caret's solid primary.
+    modal = TextInputModal("Title", initial="hello")
+    modal.handle_key(Key("Left", shift=True))
+    modal.handle_key(Key("Left", shift=True))
+    assert modal.input.state.selection == (3, 5)
+
+    row = _input_row(modal)
+    assert _cursor_text(row) == "l"
+    assert _reversed_text(row) == "o"
+    # The whole buffer is still on the row, in order.
+    assert "".join(text for text, _ in row).startswith("hello")
+
+
+def test_the_caret_keeps_its_own_style_inside_a_selection() -> None:
+    # Home, then Shift+End selects the whole line and leaves the caret at its
+    # end, past the last character: that blank cell is the caret's block, and all
+    # five characters are reversed. The caret never reads as a second reversal.
+    modal = TextInputModal("Title", initial="hello")
+    modal.handle_key(Key("Home"))
+    modal.handle_key(Key("End", shift=True))
+    assert modal.input.state.selection == (0, 5)
+
+    row = _input_row(modal)
+    assert _cursor_text(row) == " "
+    assert _reversed_text(row) == "hello"
+
+
+def test_a_caret_on_a_selected_character_is_not_reversed_twice() -> None:
+    # Shift+Home from the end walks the caret back to the "h" it started on: the
+    # whole line is selected and the caret sits ON a selected character. That
+    # one cell stays the caret's block, so the reversal covers the other four.
+    modal = TextInputModal("Title", initial="hello")
+    modal.handle_key(Key("Home", shift=True))
+    assert modal.input.state.selection == (0, 5)
+    assert modal.input.cursor_pos == 0
+
+    row = _input_row(modal)
+    assert _cursor_text(row) == "h"
+    assert _reversed_text(row) == "ello"
+
+
+def test_a_text_input_selection_survives_the_blink() -> None:
+    # Blink-off hides the caret's block, never the selection: the highlight is
+    # the same five characters either way.
+    modal = TextInputModal("Title", initial="hello")
+    modal.handle_key(Key("Home"))
+    modal.handle_key(Key("End", shift=True))
+
+    assert _reversed_text(_input_row(modal)) == "hello"
+    assert _cursor_text(_input_row(modal)) == " "
+    modal.tick(0.5)
+    assert modal.input.blink_on is False
+    assert _cursor_text(_input_row(modal)) == ""
+    assert _reversed_text(_input_row(modal)) == "hello"
+
+
+def test_a_text_input_without_a_selection_paints_no_highlight() -> None:
+    # Plain typing leaves only the caret block; a selection that came back to
+    # its anchor is no selection, and the row shows exactly that.
+    modal = TextInputModal("Title", initial="hello")
+    assert _reversed_text(_input_row(modal)) == ""
+    assert _cursor_text(_input_row(modal)) == " "
+
+    modal.handle_key(Key("Left", shift=True))
+    modal.handle_key(Key("Right", shift=True))
+    assert modal.input.state.selection is None
+    assert _reversed_text(_input_row(modal)) == ""
 #
 # Ported from `test_tui_navigation.py`. The chip pair opens ONE popup whose three
 # rows are the trio it edits; a CATALOG provider then gets a Compatibility row.
@@ -1676,6 +1766,32 @@ def test_the_key_modal_paints_the_house_style_and_closes_on_esc() -> None:
     # And: Esc dismisses (the modal base owns that key)
     assert modal.handle_key(Key("Esc")) is True
     assert modal.dismissed is True
+
+
+def test_the_key_modal_paints_the_home_end_row_whole_and_truthfully() -> None:
+    """The Home/End row fits the 60-cell dialog unclipped and says the real binding.
+
+    Home/End scroll the LOG at every focus (the owner pinned that); the caret
+    reaches the document edges through Ctrl+Home/End. A row longer than the
+    content width is cut at its last word and the user reads a sentence that
+    trails off, so the check is against the PAINTED row, not a number.
+    """
+
+    from miniouto.cli.tui.modals import DEFAULT_KEY_BINDINGS, KeyModal
+
+    what = dict(DEFAULT_KEY_BINDINGS)["Home / End"]
+    # Then: the log is what scrolls — plain Home/End never move the caret
+    assert "scroll" in what and "log" in what, what
+    app = FakeApp()
+    modal = KeyModal()
+    app.push_screen(modal)
+    painted = [
+        "".join(text for text, _style in line) for line in modal.build_lines(SCREEN, MINIOUTO_THEME)
+    ]
+    rows = [line for line in painted if line.strip().startswith("█    Home / End")]
+    # Then: exactly one row carries the key, and its action reads whole
+    assert len(rows) == 1, painted
+    assert what in rows[0], (what, rows[0].strip())
 
 
 def test_the_key_modal_closes_on_a_click_outside_the_dialog() -> None:

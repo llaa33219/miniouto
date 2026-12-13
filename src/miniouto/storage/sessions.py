@@ -37,6 +37,7 @@ the link via `resolve_redirect` (chains supported, cycles defended).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from dataclasses import dataclass, field
@@ -45,9 +46,10 @@ from pathlib import Path
 from typing import Any
 
 from .. import paths_runtime
-from .paths import SESSION_DIR, ensure_dirs
+from .paths import SESSION_DIR, SESSION_INDEX_FILE, ensure_dirs
 
 SCHEMA_VERSION = 2
+INDEX_VERSION = 1
 
 # Hard cap on the redirect chain in `resolve_redirect`: a hand-edited or
 # buggy file must never be able to loop the walk forever.
@@ -160,6 +162,7 @@ def save(name: str, data: SessionData) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(payload, encoding="utf-8")
     os.replace(tmp, path)
+    _update_index_entry(name, data, path)
 
 
 def set_redirect(name: str, target: str) -> bool:
@@ -359,6 +362,7 @@ def clear(name: str) -> None:
     p = path_for(name)
     if p.exists():
         p.unlink()
+        _remove_index_entry(name)
 
 
 def list_sessions() -> list[str]:
@@ -380,29 +384,180 @@ def list_sessions_by_mtime() -> list[str]:
     return [p.stem for p in sorted(SESSION_DIR.glob("*.json"), key=mtime, reverse=True)]
 
 
+def _session_dir_mtime_ns() -> int | None:
+    """Return `SESSION_DIR`'s nanosecond mtime, or None when it does not exist."""
+
+    try:
+        return SESSION_DIR.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def _count_session_files() -> int:
+    """Count `*.json` files in `SESSION_DIR` via directory entries (no file reads)."""
+
+    try:
+        with os.scandir(SESSION_DIR) as it:
+            return sum(1 for entry in it if entry.name.endswith(".json"))
+    except OSError:
+        return 0
+
+
+def _read_index() -> tuple[dict[str, dict[str, Any]], int] | None:
+    """Parse `SESSION_INDEX_FILE`; return `(entries, dir_mtime_ns)` or None if invalid."""
+
+    try:
+        raw = json.loads(SESSION_INDEX_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(raw, dict) or raw.get("version") != INDEX_VERSION:
+        return None
+    entries = raw.get("entries")
+    dir_mtime_ns = raw.get("dir_mtime_ns")
+    if (
+        not isinstance(entries, dict)
+        or not isinstance(dir_mtime_ns, int)
+        or isinstance(dir_mtime_ns, bool)
+    ):
+        return None
+    parsed: dict[str, dict[str, Any]] = {}
+    for name, item in entries.items():
+        if not isinstance(name, str) or not isinstance(item, dict):
+            return None
+        mtime = item.get("mtime")
+        cwd = item.get("cwd", "")
+        redirect_to = item.get("redirect_to", "")
+        if (
+            not isinstance(mtime, (int, float))
+            or isinstance(mtime, bool)
+            or not isinstance(cwd, str)
+            or not isinstance(redirect_to, str)
+        ):
+            return None
+        parsed[name] = {"cwd": cwd, "mtime": float(mtime), "redirect_to": redirect_to}
+    return parsed, dir_mtime_ns
+
+
+def _write_index(entries: dict[str, dict[str, Any]], dir_mtime_ns: int) -> None:
+    """Atomically persist the derived session index (best-effort; never calls `ensure_dirs`)."""
+
+    payload = json.dumps(
+        {
+            "version": INDEX_VERSION,
+            "dir_mtime_ns": dir_mtime_ns,
+            "entries": entries,
+        },
+        ensure_ascii=False,
+    )
+    tmp = SESSION_INDEX_FILE.with_name(f"{SESSION_INDEX_FILE.name}.{os.getpid()}.tmp")
+    try:
+        SESSION_INDEX_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, SESSION_INDEX_FILE)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+
+
+def _update_index_entry(name: str, data: SessionData, path: Path) -> None:
+    """Update a single session's index entry right after `save()` (best-effort)."""
+
+    try:
+        mtime = path.stat().st_mtime
+        dir_mtime_ns = _session_dir_mtime_ns()
+        if dir_mtime_ns is None:
+            return
+        loaded = _read_index()
+        if loaded is None:
+            return
+        entries, _old_dir_mtime_ns = loaded
+        entries[name] = {
+            "cwd": data.cwd,
+            "mtime": mtime,
+            "redirect_to": data.redirect_to,
+        }
+        _write_index(entries, dir_mtime_ns)
+    except Exception:
+        pass
+
+
+def _remove_index_entry(name: str) -> None:
+    """Drop a removed session from the index right after `clear()` (best-effort)."""
+
+    try:
+        dir_mtime_ns = _session_dir_mtime_ns()
+        if dir_mtime_ns is None:
+            return
+        loaded = _read_index()
+        if loaded is None:
+            return
+        entries, _old_dir_mtime_ns = loaded
+        entries.pop(name, None)
+        _write_index(entries, dir_mtime_ns)
+    except Exception:
+        pass
+
+
+def _scan_session_file(p: Path) -> dict[str, Any]:
+    """Read `(cwd, mtime, redirect_to)` straight from one session JSON file."""
+
+    try:
+        mtime = p.stat().st_mtime
+    except OSError:
+        mtime = 0.0
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"cwd": "", "mtime": mtime, "redirect_to": ""}
+    if not isinstance(raw, dict):
+        return {"cwd": "", "mtime": mtime, "redirect_to": ""}
+    return {
+        "cwd": str(raw.get("cwd") or ""),
+        "mtime": mtime,
+        "redirect_to": str(raw.get("redirect_to") or ""),
+    }
+
+
+def _rebuild_index(dir_mtime_ns: int) -> dict[str, dict[str, Any]]:
+    """Full-scan `SESSION_DIR` and atomically refresh `SESSION_INDEX_FILE`.
+
+    The index is stamped with the `dir_mtime_ns` the caller sampled BEFORE the
+    scan. If the directory changed while scanning, that stamp no longer matches
+    on the next listing, which simply rebuilds again — so a torn snapshot is
+    never trusted, and nothing is skipped here.
+    """
+
+    entries = {p.stem: _scan_session_file(p) for p in SESSION_DIR.glob("*.json")}
+    _write_index(entries, dir_mtime_ns)
+    return entries
+
+
 def list_sessions_with_meta() -> list[tuple[str, str, float]]:
     """`(name, cwd, mtime)` per session, most recently written first.
 
-    Reads the session files directly instead of going through `load()`,
-    which calls `ensure_dirs()` and therefore force-writes the bundled
-    style files — a read-only picker must never write. Missing, unreadable
-    or unparseable files yield an empty `cwd` and a `mtime` of 0.0.
+    Reads from the derived `SESSION_INDEX_FILE` when it matches `SESSION_DIR`'s
+    current `dir_mtime_ns` and file count, falling back to a direct scan and
+    atomic index rebuild on miss/mismatch/corruption. Never calls `load()` or
+    `ensure_dirs()`, so bundled style files are never force-written. Missing,
+    unreadable or unparseable session files yield an empty `cwd` and a `mtime`
+    of 0.0.
     """
 
-    def stat(p: Path) -> tuple[str, float]:
-        try:
-            mtime = p.stat().st_mtime
-        except OSError:
-            mtime = 0.0
-        try:
-            raw = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return "", mtime
-        if not isinstance(raw, dict):
-            return "", mtime
-        return str(raw.get("cwd") or ""), mtime
+    dir_mtime_ns = _session_dir_mtime_ns()
+    if dir_mtime_ns is None:
+        return []
 
-    metas = [(p.stem, *stat(p)) for p in SESSION_DIR.glob("*.json")]
+    loaded = _read_index()
+    entries: dict[str, dict[str, Any]] | None = None
+    if loaded is not None:
+        idx_entries, idx_dir_mtime_ns = loaded
+        if idx_dir_mtime_ns == dir_mtime_ns and len(idx_entries) == _count_session_files():
+            entries = idx_entries
+
+    if entries is None:
+        entries = _rebuild_index(dir_mtime_ns)
+
+    metas = [(name, item["cwd"], item["mtime"]) for name, item in entries.items()]
     metas.sort(key=lambda m: m[2], reverse=True)
     return metas
 

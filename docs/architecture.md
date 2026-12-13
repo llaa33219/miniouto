@@ -40,7 +40,8 @@ src/miniouto/
 │   ├── providers.py
 │   ├── repetition.py         # repetition watchdog (phrase / tool loops)
 │   ├── runtime.py
-│   └── spawn_state.py        # liveness markers for detached `chat --bg` runs
+│   ├── owner.py              # session ownership markers: which live process drains a session (core of automatic wake)
+│   └── wake.py               # automatic wake — the writer spawns `chat --alarms -c` when nobody owns the session
 ├── storage/                 # Filesystem persistence (the only layer that touches disk, besides tools/)
 ├── tools/                   # Bash + media + Computer + .art codec (pure stdlib + async)
 ├── default_style/           # Bundled .md prompts (seeded into ~/.miniouto/style/ on first run)
@@ -164,7 +165,8 @@ cli/__init__.py:app (Typer)
    │     └─► core.inbox.insert(alarm_session, alarm)   ← delivered next turn
    ├─ miniouto config show/set ──► storage.{session_config,settings,providers} (the
    │      invariant-12 trio write: pin + global default + record default_model, plus --theme / --active-session)
-   ├─ miniouto message insert/list/clear ─► core.inbox + storage.settings
+   ├─ miniouto message insert/list/clear ─► core.inbox + storage.settings (+ core.wake.ensure_wake after an
+   │                                          insert: no live owner → detach `chat --alarms -c --name S`)
    ├─ miniouto computer show [PATH]     ─► tools.ascii_art.parse_art (renders a .art capture)
    ├─ miniouto provider providers/models/add ──► core.modelslist + storage.providers + settings.update
   ├── miniouto provider custom add [--max-context-window|--max-output-tokens] ──► storage.providers
@@ -174,7 +176,8 @@ cli/__init__.py:app (Typer)
   ├── miniouto style    [list|set|add|update|show] ──► storage.styles.* + settings.update (`set --session` pins one session)
   ├── miniouto skill    [list|show]           ──► storage.skills.*
    ├─ miniouto subagent [show|set|clear]      ──► storage.providers + storage.settings (what `chat --use-subagent-provider` reads)
-  └── miniouto status                          ──► read everything, print
+   ├─ miniouto session status [NAME]        ──► core.owner + core.wake + core.inbox (read-only: is it awake?)
+   └── miniouto status                          ──► read everything, print (+ live owners / wakes via cli/session.py)
 ```
 
 ## Key invariants
@@ -248,6 +251,7 @@ A delegated run's completion alarm (and anything a human or script inserted) is 
 
 - **Mid-turn** (the common case for a foreground chat): the `BEFORE_LLM_CALL` hook `core/runtime.py:_make_alarm_hook` calls `inbox.drain(session)`, joins the texts with a blank line, and appends ONE `co.Message(role="user")` to the LIVE list, so the very next provider call already carries it. `Agent.inject_user_message` is deliberately **not** used: its queue is drained at the top of the loop iteration, i.e. *before* this hook, so a message queued from there would land a full round-trip later — and it could never wake a turn that already ended. If the last message is already a user message the text is folded into it, because providers reject two consecutive user messages. There is **no depth gate**: the inbox is per-session, not per-actor.
 - **Idle** (the run already printed its answer and exited): the TUI polls the inbox every second (stat-gated — the inbox directory's `(mtime_ns, size)` decides whether a `message list` subprocess is worth spending) and, when something is queued, wakes the session with the `chat --alarms -c --name <s>` child — a turn whose prompt **is** the joined message text (recorded as that turn's `user`, so display, replay and model perception are the same string); `miniouto chat --alarms -c [--name <s>]` does the same explicitly for any script. Both consume exactly once because `drain` unlinks. A one-shot `chat` never waits: anything queued after its turn stays queued for the next wakeup.
+- **Automatic wake** — the writer does not rely on either of those. After a CLI insert (`cli/chat.py:_deliver_alarm`, `cli/message.py`) `core/wake.py:ensure_wake` checks `core/owner.py:owner_alive`: a running TUI or a mid-turn `chat` claims its session in `owners/<session>.json`, and a live owner means "its own loop is the delivery, spawn nothing". With no owner it detaches the very same `chat --alarms -c --name <s>` run itself — marker (`spawn-logs/wake-<id>.json`) written *before* the process, so concurrent inserts share one wake — and that run answers once and exits like any other. A wake run whose inbox refilled mid-turn asks for ONE successor on its way out (bounded, `MAX_REWAKE_CHAIN = 3`) instead of draining it itself, so the one-shot contract above still holds. `miniouto status` and `miniouto session status [NAME]` show the live owners and wakes.
 - Each drained message becomes one `LoopEvent(kind="alarm"|"user", detail="inbox:<id>")` for the record and the TUI.
 
 The queue is a **directory of files, not a deque** (invariant 20): one message = one atomically-renamed JSON file, so a writer racing a drainer is never lost, only deferred, and corrupt content is quarantined as `.bad` instead of raising. **One consumer per session, deliberately** — two live processes bound to one session would steal each other's messages; isolate them with a distinct `MINIOUTO_HOME` instead of adding a lock.
@@ -267,7 +271,8 @@ The queue is a **directory of files, not a deque** (invariant 20): one message =
 | **ProviderConfig** | `storage/session_config.py` | One session's **pin** at `session-config/<session>.toml`: the same six provider keys, `""` = follow the default. Frozen at the session's first resolution, seeded copy-if-absent into every freshly minted session — the layer that lets several processes run on different providers at once |
 | **Style** | `storage/styles.py` | Markdown system prompt, parsed into an outo body and zero or more role bodies via `parse_style` (top-level tag-as-name) |
 | **InboxMessage** | `core/inbox.py` | One cross-process message: `(id, kind, text, ts, source, meta)`; `id` is the filename stem |
-| **SpawnMarker** | `core/spawn_state.py` | Liveness record for a detached run: `id`, `alarm_session`, `status`, `log`, … |
+| **SpawnMarker** | `core/spawn_state.py` | Liveness record for a detached run: `id`, `alarm_session`, `status`, `log`, … — also the marker of an automatic wake run (`wake-<id>`) |
+| **Owner** | `core/owner.py` | Session ownership marker (`owners/<session>.json`): `session`, `pid`, `boot` (a per-process uuid that tells a stale self-marker from a live one), `kind` (`tui`/`chat`), `started` |
 | **Skill** | `storage/skills.py` | YAML-frontmatter markdown, discovered from the default roots `./skills/` then `~/.agents/skills/` (or any root a style's `{skills:<dir>…}` names) and listed to the model by the `{skills}` token |
 | **Session** | `storage/sessions.py` | Schema-v2 JSON: restorable `history` + display `turns`, keyed by name |
 | **SessionData / TurnRecord** | `storage/sessions.py` | `SessionData`: `name`, `history` (coreouto Message dicts), `turns`. `TurnRecord`: `user`, `assistant`, `events` (LoopEvent dicts), `ts` |
@@ -336,7 +341,7 @@ ChatOptions (CLI flags)
 
 ## Known sharp edges (don't refactor without checking)
 
-1. **Test coverage is thin.** `tests/` covers `parse_style`, delegation (`test_chat_delegation.py`), the summary hand-off (`test_handoff.py`), inbox, spawn_state, role runtime, ascii art and TUI navigation, but `tools/bash.py` is still the highest-value untested target.
+1. **Test coverage is thin.** `tests/` covers `parse_style`, delegation (`test_chat_delegation.py`), the summary hand-off (`test_handoff.py`), inbox, spawn_state, role runtime, ascii art and TUI navigation, but `tools/bash.py` is still the highest-value untested target. The automatic-wake surface is pinned by `test_auto_wake.py`, `test_session_index.py` and `test_session_status.py`. `tests/conftest.py` refuses to start a real detached miniouto child (a `Popen` with `start_new_session=True` AND `-m miniouto` in argv gets a stand-in pid), so no test can leak a real wake or `--bg` run.
 2. **`tui/` and `utils/` are empty.** They look like package directories but contain no code.
 3. **`storage/skills.py` is not in `storage/__init__.py`'s `__all__`** — it's imported directly via `from ..storage import skills as skill_store`. Don't add it to `__all__` without auditing the import sites first. `storage/session_config.py` is imported the same way (`from ..storage import session_config`).
 4. **`tools/registry.py:_register_if_missing` silently discards the `schema` parameter** — only the handler's type hints and the `description` string reach the model. The `_xxx_schema()` dicts are dead code.
