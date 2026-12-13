@@ -19,6 +19,12 @@ All paths are rooted at `~/.miniouto/` and can be overridden via the `MINIOUTO_H
 │   ├── coding-pro.md             # force-refreshed from src/miniouto/default_style/coding-pro.md
 │   ├── coding-work.md             # force-refreshed from src/miniouto/default_style/coding-work.md
 │   └── coding-ultra.md            # force-refreshed from src/miniouto/default_style/coding-ultra.md
+├── skills/                        # BUNDLED per-style skills, seeded + force-refreshed by ensure_dirs() (44 skills)
+│   ├── default-skills/skills/<skill>/SKILL.md       # from src/miniouto/default_style/skills/default/ (2 skills)
+│   ├── coding-skills/skills/<skill>/SKILL.md        # 1
+│   ├── coding-work-skills/skills/<skill>/SKILL.md   # 11
+│   ├── coding-pro-skills/skills/<skill>/SKILL.md    # 9
+│   └── coding-ultra-skills/skills/<skill>/SKILL.md  # 21
 ├── sessions/
 │   └── <name>.json               # conversation history per session
 ├── sessions-index.json           # DERIVED lister index for sessions/ (core of `list_sessions_with_meta`); rebuildable
@@ -41,6 +47,8 @@ All paths are rooted at `~/.miniouto/` and can be overridden via the `MINIOUTO_H
 ```
 
 Skills live **outside** `~/.miniouto/`, in two default roots: the invocation directory's `./skills/<name>/SKILL.md` (project-local, first) and `~/.agents/skills/<name>/SKILL.md` (the Anthropic convention). `storage.skills.list_skills(None)` reads both in that order; `list_skills(directory)` reads a named root — that is how a style's `{skills:<dir>…}` token lists project-local or Claude-style skill directories; only the default root is the harness-wide convention. See `docs/skills.md`.
+
+The `skills/` tree in the diagram above is the **one exception**: it holds miniouto's own bundled per-style skills, seeded from the package (see `ensure_dirs()` step 3 below) — shipped defaults, not user content. Each bundled style names its root as the first entry of its `{skills:…}` token, so it is still opt-in per style: `storage.skills` does not read it by default, and `miniouto skill list` does not show it. See `docs/skills.md` § *Bundled per-style skills*.
 
 One more tree lives **outside** `~/.miniouto/` as well, and **project-local by design** — summary documents, under the directory miniouto was invoked from:
 
@@ -71,11 +79,15 @@ SPAWN_LOG_DIR      = ROOT / "spawn-logs"
 COMPUTER_SCREENS_DIR = ROOT / "computer-screens"
 SESSION_CONFIG_DIR  = ROOT / "session-config"
 SESSION_INDEX_FILE  = ROOT / "sessions-index.json"   # DERIVED — rebuilt on demand, never hand-edited
+STYLE_SKILLS_DIR    = ROOT / "skills"                # seed target for the bundled per-style skills
+BUNDLED_STYLE_DIR   = Path(__file__).parent.parent / "default_style"   # the in-package style + skill bundles
+BUNDLED_SKILLS_DIR  = BUNDLED_STYLE_DIR / "skills"
 ```
 
 `ensure_dirs()` (called by the CLI root callback before every command):
 1. Creates `ROOT`, `STYLE_DIR`, `SESSION_DIR`, `SUBAGENT_RESULTS_DIR`, `LOG_DIR`, `INBOX_DIR`, `SPAWN_LOG_DIR`, `COMPUTER_SCREENS_DIR`, `SESSION_CONFIG_DIR` if missing. It does **not** create `owners/` (the first `core/owner.py:claim` does) nor `sessions-index.json` (the first session listing builds it) — both are on-demand artifacts, and a missing one is simply rebuilt.
 2. For every `*.md` in the bundled `src/miniouto/default_style/` package data, overwrites the matching `STYLE_DIR/<name>.md` with the current bundled content **whenever the content differs** — bundled templates are force-refreshed, so editing a bundled style in place does not survive a reinstall/relaunch. To customize a bundled style, copy it to a new name. Files whose names do not match a bundled template are left untouched.
+3. Seeds the bundled per-style skills (`_seed_bundled_skills()` → `_sync_skill_dir()`): for every `BUNDLED_SKILLS_DIR/<style>/<skill>/…`, writes each file to `STYLE_SKILLS_DIR/<style>-skills/skills/<skill>/…` when it is **absent or its bytes differ** from the bundle — the same force-refresh as the style files, and it covers supporting files next to a `SKILL.md`, not just the `SKILL.md` itself. Nothing under the target is ever deleted, so a skill or file you added beside the bundled ones survives. `STYLE_SKILLS_DIR` itself is not created by step 1; it appears on the first successful seed. A missing bundle directory or an OS error (read-only storage) is a silent no-op, so `ensure_dirs()` never fails on it. Unlike the style files, a bundled skill renamed or removed from the package leaves its old seed behind as an orphan — the seeder has no cleanup step.
 
 ## File format schemas
 
@@ -459,7 +471,12 @@ The `<outo>` tag is required (or the whole document is treated as the outo promp
 | `INBOX_DIR` | `Path` | `ROOT/inbox` — per-session cross-process message directories |
 | `SPAWN_LOG_DIR` | `Path` | `ROOT/spawn-logs` — one `<id>.json` marker + `<id>.log` per detached `chat --bg` run |
 | `COMPUTER_SCREENS_DIR` | `Path` | `ROOT/computer-screens` — `.art` captures written by the Computer tool's `screen` action |
-| `ensure_dirs() -> None` | function | Create dirs + force-refresh bundled styles |
+| `ensure_dirs() -> None` | function | Create dirs + force-refresh bundled styles + seed the bundled per-style skills (written only when bytes differ; user additions preserved; best-effort) |
+| `STYLE_SKILLS_DIR` | `Path` | `ROOT/skills` — seed target: `<style>-skills/skills/<skill>/SKILL.md` |
+| `BUNDLED_STYLE_DIR` | `Path` | the in-package `default_style/` (styles + `skills/` bundles); `_RENAMED_BUNDLED_STYLES` maps the 0.8.1 renames `pro`→`coding-pro`, `ultra`→`coding-ultra` |
+| `BUNDLED_SKILLS_DIR` | `Path` | `BUNDLED_STYLE_DIR/skills` — source of the per-style skill bundles (`<style>/<skill>/…`) |
+| `_seed_bundled_skills()` | function | maps every `BUNDLED_SKILLS_DIR/<style>/<skill>/…` onto `STYLE_SKILLS_DIR/<style>-skills/skills/<skill>/…`; no-op when the bundle dir is missing |
+| `_sync_skill_dir(src_dir, dest_dir)` | function | copies each file under `src_dir` into `dest_dir` when absent or byte-different; never deletes extras; swallows `OSError` per file |
 
 ### `storage.providers`
 
@@ -628,7 +645,7 @@ The fetcher tries three candidate URL suffixes (`/style-md/`, `/tree/main/style-
 
 ### `storage.skills`
 
-See `docs/skills.md` for the full schema. Lives outside `~/.miniouto/`, in `./skills/<name>/SKILL.md` (project-local, default-listed first) or `~/.agents/skills/<name>/SKILL.md`; `list_skills(directory)` accepts any other root a style names.
+See `docs/skills.md` for the full schema. Lives outside `~/.miniouto/`, in `./skills/<name>/SKILL.md` (project-local, default-listed first) or `~/.agents/skills/<name>/SKILL.md`; `list_skills(directory)` accepts any other root a style names. The bundled per-style skills under `~/.miniouto/skills/<style>-skills/skills/` are **not** part of these defaults — they are seeded by `storage.paths.ensure_dirs()` (not by this module) and reach the catalog only because each bundled style names that root in its `{skills:…}` token; `list_skills(None)` and `get_skill(name)` do not see them.
 
 ### `storage.toml_io`
 
@@ -641,6 +658,6 @@ Tiny wrapper around stdlib `tomllib` + `tomli_w`. Kept separate so unit tests ca
 
 ## Override via env
 
-`MINIOUTO_HOME=/some/path miniouto status` will read `/some/path/settings.toml`, `/some/path/providers.toml`, etc., and write to the same tree. The bundled-style seeding still happens on first run (so a fresh `$MINIOUTO_HOME` gets the same defaults as a fresh `~/.miniouto/`).
+`MINIOUTO_HOME=/some/path miniouto status` will read `/some/path/settings.toml`, `/some/path/providers.toml`, etc., and write to the same tree. The bundled-style seeding still happens on first run (so a fresh `$MINIOUTO_HOME` gets the same defaults as a fresh `~/.miniouto/`) — including the bundled per-style skills, which land under `/some/path/skills/`.
 
 This is the recommended way to test config changes without polluting your real home directory.

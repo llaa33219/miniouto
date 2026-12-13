@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import re
+import shlex
+
 import pytest
 
-from miniouto.storage.paths import BUNDLED_STYLE_DIR
+from miniouto.storage.paths import BUNDLED_SKILLS_DIR, BUNDLED_STYLE_DIR
 from miniouto.storage.styles import parse_style
 
 UPDATED_STYLES = ("default", "coding-pro", "coding-work", "coding-ultra")
@@ -351,8 +354,14 @@ def test_editor_roles_do_only_what_the_brief_needs(style: str) -> None:
 
 CODING_STYLE_FAMILY = ("coding", "coding-pro", "coding-work", "coding-ultra")
 DETAILED_STYLE_FAMILY = ("coding-pro", "coding-work", "coding-ultra")
+# every style that ships a `computer-gui` skill
+ALL_BUNDLED_STYLES = (*DETAILED_STYLE_FAMILY, "default")
 EMBEDDED_TOKEN = "{file:AGENTS.md}"
-PROJECT_LOCAL_SKILLS = "{skills:./skills,./.agents/skills,~/.agents/skills}"
+# The project-local roots must precede the global root inside the {skills:...}
+# token. The bundled per-style root (~/.miniouto/skills/<style>-skills/skills)
+# is listed first of all, so the assertion checks the project-local SUFFIX of
+# the root list rather than the whole token literal.
+PROJECT_LOCAL_SKILLS = "./skills,./.agents/skills,~/.agents/skills}"
 
 
 @pytest.mark.parametrize("style", CODING_STYLE_FAMILY)
@@ -388,3 +397,280 @@ def test_detailed_styles_frame_the_embedded_agents_md_block(style: str) -> None:
 
     assert "# AGENTS.md (project instructions" in body
     assert "# End of AGENTS.md" in body
+
+
+# ── Bundled skill content: the defects a review found, pinned so they stay fixed ──
+#
+# `test_style_skills_seed.py` proves the bundle is *seeded*; these prove what the
+# real bundled SKILL.md files *say*. Each test reads the shipped file (never a fake)
+# and pins one behaviour that was wrong once. Keep each assertion to the decisive
+# literal, so a reworded sentence that keeps the behaviour still passes.
+
+
+def _skill(style: str, name: str) -> str:
+    return (BUNDLED_SKILLS_DIR / style / name / "SKILL.md").read_text(encoding="utf-8")
+
+
+def _fenced_bash(text: str) -> list[str]:
+    """The contents of every ```bash block, verbatim."""
+
+    blocks: list[str] = []
+    inside = False
+    current: list[str] = []
+    for line in text.split("\n"):
+        if line.startswith("```"):
+            if inside:
+                blocks.append("\n".join(current))
+                current = []
+            inside = not inside
+            continue
+        if inside:
+            current.append(line)
+    return blocks
+
+
+@pytest.mark.parametrize("style", ALL_BUNDLED_STYLES)
+def test_no_bundled_skill_shows_an_art_driven_click(style: str) -> None:
+    # The tool itself says `screen` coordinates are an approximation, not click
+    # coordinates. A skill that converts art cells to pixels and clicks contradicts it.
+    for name in ("computer-gui",):
+        text = _skill(style, name)
+        assert "Convert art cells to pixels" not in text
+        assert "clicking from art is an approximation" not in text
+
+
+def test_every_bundle_names_the_same_firefox_profile_procedure() -> None:
+    # Measured on Firefox 161: it refuses to start on a profile path that does not
+    # exist, whichever flag is used, and never creates the directory itself.
+    for style in ALL_BUNDLED_STYLES:
+        text = _skill(style, "computer-gui")
+        assert "mkdir -p /tmp/" in text, f"{style}: no step creates the profile directory"
+        assert "fresh profile directory is created on first use" not in text
+        assert "firefox --no-remote --profile" in text
+        assert "--new-instance --profile" not in text, f"{style}: divergent Firefox flag"
+
+
+def _shell_split(command: str) -> tuple[list[str], bool]:
+    """Split ``command`` into shell words; return ``(words, has_heredoc)``.
+
+    ``command`` is one shell command, possibly spanning lines. It is tokenised
+    whole, as the shell reads it, so a quoted newline stays inside one argument.
+    A heredoc operator (``<<'X'``) is removed: its body goes to stdin and adds no
+    argument, and ``has_heredoc`` reports that it was there.
+    """
+
+    has_heredoc = "<<" in command
+    head = command.split("<<", 1)[0] if has_heredoc else command
+    return shlex.split(head, posix=True), has_heredoc
+
+
+def test_ultra_heredoc_edit_example_is_a_valid_rwe_invocation() -> None:
+    # Given: `rwe edit FILE OLD NEW …` takes an EVEN number of operands after FILE.
+    # The OLD-in-heredoc example once read `rwe edit FILE 'NEW…' <<END` — one
+    # operand, which rwe rejects with a usage error (exit 2). Its `-` was missing.
+    text = _skill("coding-ultra", "implementation-craft")
+
+    starts = [m.start() for m in re.finditer(r"(?m)^rwe edit ", text)]
+    assert starts, "the documented heredoc-edit example is gone"
+    for start in starts:
+        # When: the command is read up to the closing fence of its code block
+        command = text[start : text.find("\n```", start)]
+        words, has_heredoc = _shell_split(command)
+        # Then: FILE + (OLD NEW)… — a heredoc supplies exactly one `-`, which is an OLD
+        operands = words[2:] + (["-"] if has_heredoc else [])
+        assert len(operands) % 2 == 0, f"rwe edit takes OLD NEW pairs; got {operands}"
+        if has_heredoc:
+            assert "-" in operands, f"the heredoc is not bound to a `-` operand: {operands}"
+
+
+def _curl_commands(text: str) -> list[str]:
+    """Every ``curl …`` command a skill shows — fenced and inline, joined across ``\\``."""
+
+    commands: list[str] = []
+    sources = _fenced_bash(text) + re.findall(r"`([^`\n]+)`", text)
+    for source in sources:
+        for line in source.replace("\\\n", " ").split("\n"):
+            if line.strip().startswith("curl "):
+                commands.append(line)
+    return commands
+
+
+def test_research_skills_never_write_into_the_project_tree() -> None:
+    # Given: `researcher-web` is read-only ("Never edit, create, or delete files");
+    # a research procedure it follows may write under /tmp only.
+    #
+    # coding-work/web-research is read by its read-only `researcher` too; its PDF
+    # fallback now writes to /tmp as well (fixed by the parent after the review).
+    for style in ("coding-ultra", "coding-work"):
+        text = _skill(style, "web-research")
+
+        # Then: nothing tells such a role to create a file inside the project tree
+        assert "./.miniouto/tmp" not in text, (
+            f"{style}: a read-only role is told to create a file in the tree"
+        )
+        # And: every file curl is asked to write lands under /tmp — in fenced blocks
+        # and in table cells alike. (`-o` is "only matching" to grep, not a file.)
+        for command in _curl_commands(text):
+            words, _ = _shell_split(command)
+            for i, word in enumerate(words):
+                if word == "-o" and i + 1 < len(words):
+                    target = words[i + 1]
+                    assert target.startswith("/tmp/"), (
+                        f"{style}: curl writes outside /tmp: {target!r}"
+                    )
+
+
+_READ_ONLY_SKILLS = ("test-verification", "validation-command")
+
+# How every bundle words the one rule about a bare `git stash`: it is either a write
+# to the tree that is being warned about, or it is forbidden outright.
+_BARE_STASH_IS_A_WARNING = (
+    "never a bare `git stash`",
+    "never a bare",
+    "is a write to the working tree",
+    "do not `git stash`",
+    "**do not**",
+)
+
+
+def _stash_commands(text: str) -> list[str]:
+    """Every ``git stash`` the reader could copy and run, fenced or inline."""
+
+    commands = re.findall(r"`(git stash[^`\n]*)`", text)
+    for block in _fenced_bash(text):
+        commands += [ln.strip() for ln in block.split("\n") if ln.strip().startswith("git stash")]
+    return commands
+
+
+def test_stash_is_never_recommended_to_a_read_only_role() -> None:
+    # Given: a stash is a write to the working tree. The bundles must agree on who
+    # may run one: never a read-only role, and an editor only as `git stash push --
+    # <file>` — never a bare `git stash`, which takes a new test in a tracked file
+    # with it and turns a failed test into a false pass.
+    for path in sorted(BUNDLED_SKILLS_DIR.glob("*/*/SKILL.md")):
+        text = path.read_text(encoding="utf-8")
+        skill = path.parent.relative_to(BUNDLED_SKILLS_DIR).as_posix()
+
+        # Then: every stash shown with an argument is path-scoped (or is the pop)
+        for command in _stash_commands(text):
+            assert command in ("git stash", "git stash pop") or command.startswith(
+                "git stash push --"
+            ), f"{skill}: shows a stash that is not path-scoped: {command!r}"
+
+        # And: a bare `git stash` is only ever named in a line that warns about it
+        for line in text.split("\n"):
+            if "`git stash`" in line:
+                assert any(w in line for w in _BARE_STASH_IS_A_WARNING), (
+                    f"{skill}: a bare `git stash` is named without the warning: {line.strip()!r}"
+                )
+
+        # And: a read-only role's own procedure never tells it to stash. Every
+        # clause that names a stash must forbid it *in that clause* — a "not"
+        # elsewhere on the line ("unrelated to this change") does not count.
+        if path.parent.name in _READ_ONLY_SKILLS:
+            clauses = [
+                clause.strip()
+                for line in text.split("\n")
+                for clause in re.split(r"(?<=[;.)—])\s|,\s", line)
+                if "stash" in clause
+            ]
+            for clause in clauses:
+                lowered = clause.lower()
+                forbids = re.search(r"\b(?:never|do not|not)\b", lowered)
+                warns_of_write = "is a write to the working tree" in lowered
+                assert forbids or warns_of_write, (
+                    f"{skill}: a read-only role is told to stash: {clause!r}"
+                )
+            assert not [c for c in _stash_commands(text) if c.startswith("git stash ")], (
+                f"{skill}: a read-only role is shown a stash command"
+            )
+
+
+def test_every_bundle_documents_the_bare_stash_trap() -> None:
+    # Given: a bare `git stash` takes a new test in an already-tracked file with it.
+    # Then: each bundle's editor procedure warns against it, in the same words, and
+    # says who may stash at all.
+    for style in DETAILED_STYLE_FAMILY:
+        text = _skill(style, "implementation-craft")
+        assert re.search(r"never a bare `git stash`", text, re.IGNORECASE), (
+            f"{style}/implementation-craft: the bare-stash trap is undocumented"
+        )
+        assert "read-only role never stashes" in text, f"{style}: does not say who may stash"
+
+
+def test_flaky_test_guidance_does_not_use_an_uninstalled_pytest_plugin() -> None:
+    # `--count` is pytest-repeat's flag; it is not a dependency here, and pytest
+    # exits 4 on it. The guidance must give a shell loop instead.
+    for style in ("coding-ultra", "coding-work"):
+        text = _skill(style, "verification")
+        for form in ("`pytest --count`", "`pytest tests/test_x.py::test_name -count 3`"):
+            assert form not in text, f"{style}: {form} is not a command this project can run"
+        assert "for i in 1 2 3" in text
+
+
+def test_ultra_code_search_multiline_pattern_can_match_a_newline() -> None:
+    # Without (?s), `.` never matches a newline, so the documented "correct" pattern
+    # returned nothing on the very signature it is documented for.
+    text = _skill("coding-ultra", "code-search")
+    assert "rg -nU '(?s)def NAME" in text
+    assert "Match the header only: `rg -nU 'def NAME" not in text
+
+
+def test_bundled_skills_do_not_claim_the_computer_tool_is_outo_only() -> None:
+    # A delegated run has the same tool list, Computer included.
+    for style in ALL_BUNDLED_STYLES:
+        text = _skill(style, "computer-gui")
+        assert "Only the outo role has this tool" not in text
+        assert "Only you have this tool" not in text
+
+
+def test_bg_acknowledgement_examples_name_the_real_status_file() -> None:
+    # The status marker lives in spawn-logs/<id>.json (core/spawn_state.marker_path).
+    for style in DETAILED_STYLE_FAMILY:
+        text = _skill(style, "delegation-mechanics")
+        assert "spawn-state" not in text, f"{style}: names a status path that does not exist"
+
+
+def test_a_skill_never_points_at_a_skill_its_own_bundle_lacks() -> None:
+    for style in ("coding", "default"):
+        names = {p.parent.name for p in (BUNDLED_SKILLS_DIR / style).glob("*/SKILL.md")}
+        for name in names:
+            text = _skill(style, name)
+            assert (
+                "In the `default` style, follow the `computer-gui` skill" not in text
+                or "computer-gui" in names
+            ), f"{style}/{name}: points at computer-gui, which this bundle does not ship"
+
+
+def test_bundled_skills_carry_no_role_persona() -> None:
+    for path in sorted(BUNDLED_SKILLS_DIR.glob("*/*/SKILL.md")):
+        body = path.read_text(encoding="utf-8")
+        assert "You are the **" not in body and "You are **" not in body, path
+
+
+def test_documented_bundle_counts_match_the_shipped_tree() -> None:
+    # docs + AGENTS.md state how many skills each bundle ships. They drift when a
+    # skill is added; this keeps the three numbers honest.
+    counts = {
+        style: len([p for p in (BUNDLED_SKILLS_DIR / style).iterdir() if p.is_dir()])
+        for style in ("default", "coding", "coding-work", "coding-pro", "coding-ultra")
+    }
+    total = sum(counts.values())
+    root = BUNDLED_STYLE_DIR.parent.parent.parent
+    for doc, needle in (
+        ("AGENTS.md", f"5 style bundles, {total} skills"),
+        ("AGENTS.md", f"SKILL.md bundles ({total} skills)"),
+        ("docs/skills.md", f"{total} skills in total."),
+        ("docs/styles.md", f"All {total} bundled skills conform"),
+    ):
+        assert needle in (root / doc).read_text(encoding="utf-8"), f"{doc}: expected {needle!r}"
+    skills_doc = (root / "docs" / "skills.md").read_text(encoding="utf-8")
+    for style, count in counts.items():
+        line = next(
+            ln for ln in skills_doc.split("\n") if f"{style}-skills/skills/<skill>/SKILL.md" in ln
+        )
+        assert line.rstrip().endswith(f"# {count}") or line.rstrip().endswith(
+            f"# {count} skills"
+        ), (
+            f"docs/skills.md: {style} is listed as {line.split('#')[-1].strip()!r}, the bundle ships {count}"
+        )

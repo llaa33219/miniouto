@@ -352,7 +352,7 @@ miniouto style update
 
 ## `miniouto skill` — inspecting skills
 
-Skills live at `./skills/<name>/SKILL.md` (project-local) or `~/.agents/skills/<name>/SKILL.md` (NOT under `~/.miniouto/` — the Anthropic-compatible path); both are default roots, project-local first. The `skill` command is **read-only**; to add a skill, just create the directory and file. See [`skills.md`](./skills.md) and [`automation.md`](./automation.md#6-auto-registering-skills).
+Skills live at `./skills/<name>/SKILL.md` (project-local) or `~/.agents/skills/<name>/SKILL.md` (the Anthropic-compatible path); both are default roots, project-local first. The `skill` command is **read-only**; to add a skill, just create the directory and file. Bundled per-style skills are the exception: miniouto seeds them under `~/.miniouto/skills/<style>-skills/skills/` and a style lists that root explicitly. See [`skills.md`](./skills.md) and [`automation.md`](./automation.md#6-auto-registering-skills).
 
 ```bash
 # List installed skills (hidden=true skills are excluded)

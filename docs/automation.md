@@ -754,7 +754,7 @@ miniouto style set my-prompt
 
 ## 8. Auto-registering skills
 
-Skills live outside `~/.miniouto/`, in one of two default roots, listed **project-local first**: `./skills/<name>/SKILL.md` relative to the directory you invoked miniouto from, then `~/.agents/skills/<name>/SKILL.md` (the **Anthropic-compatible path**). Changing `MINIOUTO_HOME` does not move skills. Check a shared skill into a repo's `skills/` and anyone who clones it gets it automatically.
+Skills live outside `~/.miniouto/`, in one of two default roots, listed **project-local first**: `./skills/<name>/SKILL.md` relative to the directory you invoked miniouto from, then `~/.agents/skills/<name>/SKILL.md` (the **Anthropic-compatible path**). Changing `MINIOUTO_HOME` does not move these user skills. Check a shared skill into a repo's `skills/` and anyone who clones it gets it automatically. The exception is the **bundled per-style skills** miniouto ships: seeded under `~/.miniouto/skills/<style>-skills/skills/` (they DO follow `MINIOUTO_HOME`) and listed by a style explicitly — see `docs/skills.md`.
 
 ### Directory layout
 

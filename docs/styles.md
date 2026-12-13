@@ -143,13 +143,13 @@ The five bundled templates live in `src/miniouto/default_style/`. They are seede
 
 **Rename history (0.8.1)**: `pro.md` → `coding-pro.md` and `ultra.md` → `coding-ultra.md`. `ensure_dirs()` removes an old-name seeded copy only while it still matches the renamed bundle byte-for-byte (a user-customized old file survives as a regular user style) and repoints `settings.style` to the new name when it referenced the old one.
 
-| File | Size | Persona | Orchestrator? |
-|---|---|---|---|
-| `default.md` | ~15 KB | "**outo**" — minimal, sparse | No (deliberately) |
-| `coding.md` | ~5.9 KB | "**outo**" — expert coding agent, minimal ruleset | Light (delegation for non-trivial work) |
-| `coding-pro.md` | ~57 KB | "**pro**" — senior staff engineer orchestrator | **Aggressive** (with a delegate-vs-DIY decision framework) |
-| `coding-work.md` | ~83 KB | "**coding-work**" — pragmatic senior engineer orchestrator | **Aggressive but proportionate** (one subagent per slice, one reviewer when warranted) |
-| `coding-ultra.md` | ~137 KB | "**ultra**" — relentless MAX-mode execution orchestrator | **Aggressive** (layered subagent fan-out, best-of-N editors, multi-focus review) |
+| File | Size | Persona | Orchestrator? | Bundled skills |
+|---|---|---|---|---|
+| `default.md` | ~16 KB | "**outo**" — minimal, sparse | No (deliberately) | 2 |
+| `coding.md` | ~6.5 KB | "**outo**" — expert coding agent, minimal ruleset | Light (delegation for non-trivial work) | 1 |
+| `coding-pro.md` | ~58 KB | "**pro**" — senior staff engineer orchestrator | **Aggressive** (with a delegate-vs-DIY decision framework) | 9 |
+| `coding-work.md` | ~82 KB | "**coding-work**" — pragmatic senior engineer orchestrator | **Aggressive but proportionate** (one subagent per slice, one reviewer when warranted) | 11 |
+| `coding-ultra.md` | ~129 KB | "**ultra**" — relentless MAX-mode execution orchestrator | **Aggressive** (layered subagent fan-out, best-of-N editors, multi-focus review) | 21 |
 
 `coding-pro.md`, `coding-work.md`, and `coding-ultra.md` include explicit guidance on when and how to delegate, taught entirely as **Bash recipes** (`miniouto chat "<brief>" --style {style} --role <tag> --pm {subagent_pm} [--bg --alarm-session {this_session}] --return` — the tokens expand per run, see [Dynamic tokens](#dynamic-tokens)); `default.md` and `coding.md` compress the same mechanic to one or two lines.
 
@@ -163,6 +163,54 @@ The five bundled templates live in `src/miniouto/default_style/`. They are seede
 
 **Note on mechanics**: each bundled orchestrator style declares its roster as top-level named tags (one tag per role). The model delegates by running `miniouto chat "<brief>" --style <style> --role <tag>` through `Bash`, and that tag's body becomes the delegated run's system prompt — a per-role lean prompt in its own process. A mixed-role layer is just **several such commands issued together** (an editor, then a reviewer), each carrying exactly one brief; each run reports through its own completion alarm. See each style file for its actual roster.
 
+### Bundled per-style skills
+
+Every bundled style ships its own **skill bundle**: the task-specific procedures that used to live inline in the prompt body, moved into `SKILL.md` files that are listed in the catalog every turn and **read on demand**. The style body keeps only the rules that bind on every turn.
+
+**Layout and seeding.** The source is package data, shipped next to the style files:
+
+```
+src/miniouto/default_style/skills/<style>/<skill>/SKILL.md     ← source (in the package)
+~/.miniouto/skills/<style>-skills/skills/<skill>/SKILL.md      ← seeded copy (what the model reads)
+```
+
+`storage/paths.py` owns the two ends: `BUNDLED_SKILLS_DIR = BUNDLED_STYLE_DIR / "skills"` and `STYLE_SKILLS_DIR = ROOT / "skills"`. `ensure_dirs()` → `_seed_bundled_skills()` maps `<style>/<skill>/…` onto `<style>-skills/skills/<skill>/…`, under the **same force-refresh policy as the bundled styles themselves**: a file is written only when it is absent or its bytes differ from the bundle, supporting files next to a `SKILL.md` are synced the same way (`_sync_skill_dir`), and anything the user added under the target tree — an extra skill, or an extra file inside a bundled one — is **preserved** (the seeder never deletes). A missing bundle directory or an OS error is a silent no-op. As with the style files, a seeded bundled skill is not the place to customize: the next `ensure_dirs()` overwrites it.
+
+**Reference.** Each style lists its bundled root as the **FIRST** root of every `{skills:…}` token it writes, in the outo body and in every role body:
+
+```
+{skills:~/.miniouto/skills/<style>-skills/skills,./skills,./.agents/skills,~/.agents/skills}
+```
+
+so the catalog names three families in root order — the **bundled** root, the **local** roots (`./skills/`, `./.agents/skills/`), then the **global** `~/.agents/skills/` — and a name present under more than one root appears once per root, none of the copies ignored (read the local copy for project-specific work, the global one for general or shared work, both when both apply). Because the bundled root comes first, it is ahead of the project roots in catalog order; the style prose says to read the bundled entries for this style's own working method and the local entries for project-specific work.
+
+**The separation principle.** What stays in the body is what binds on **every** turn: identity, the AGENTS.md rule and `{file:AGENTS.md}`, the size ladder / coverage / question policy, the delegation **principle and scale judgment**, the hard blocks, the loop-behavior and communication rules, the full `rwe` section, and the full context-handoff (summarize-then-`continue_session`) section. What moved into skills is task-specific procedure: delegation mechanics (flag anatomy, the `--bg` acknowledgement, parallel release, the 6-section brief, the retry protocol), web search, GUI driving, verification, the style's own machinery (layer procedures, the `.miniouto/docs/` system), and one working-method skill per role. Each section that hands off ends with an explicit **trigger** naming the skill to read — in the outo bodies, "when you actually delegate, read the `delegation-mechanics` skill" or "before the first `Computer` action, read the `computer-gui` skill"; in the role bodies, "Start of every run: read the `implementation-craft` skill" (`coding-work.md`) or "At the start of the task, read the `implementation-craft` SKILL.md and follow it" (`coding-pro.md`, `coding-ultra.md`). A catalog entry without a trigger in the body is not read, so every bundled skill is triggered somewhere in the style that ships it.
+
+**What it bought, measured.** Outo body size before → after the split (pre-expansion characters, measured with `parse_style`):
+
+| Style | outo body (chars) | Δ | Bundled skill bodies (SKILL.md bytes) |
+|---|---|---|---|
+| `default.md` | 10487 → 10303 | **−184** (−1.8%) | 2 skills · 26 940 B (26 KiB) · 587 lines |
+| `coding.md` | 4476 → 4665 | **+189** (+4.2%) | 1 skill · 15 760 B (15 KiB) · 361 lines |
+| `coding-work.md` | 48677 → 49512 | **+835** (+1.7%) | 12 skills · 144 016 B (140 KiB) · 1930 lines |
+| `coding-pro.md` | 37881 → 37534 | **−347** (−0.9%) | 10 skills · 136 649 B (133 KiB) · 1878 lines |
+| `coding-ultra.md` | 68809 → 62164 | **−6645** (−9.7%) | 22 skills · 212 338 B (207 KiB) · 3079 lines |
+
+Read this honestly: the per-turn prompt did **not** get uniformly shorter. `coding.md` and `coding-work.md` **grew**, because the triggers naming the skills are longer than the text they replaced (and every `{skills:…}` now also injects the bundle's catalog lines — the `name`+`description` of each bundled skill, about 0.4 KB for `coding`, 0.8 KB for `default`, 3.2 KB for `coding-work`, 4.6 KB for `coding-pro`, 9.0 KB for `coding-ultra`). `coding-pro.md` shrank only slightly because ~84% of it is on the keep list. The real gain is the other column: **47 skills — 535 703 bytes (523 KiB) of SKILL.md, 7835 lines — are now read only when a task calls for them** instead of being either absent (the bodies never held this much detail) or paid for on every turn. `coding-work.md`'s line count did drop 425 → 370 and `coding-ultra.md`'s 733 → 538.
+
+**SKILL.md format (bundled).** Each is `frontmatter + markdown`:
+
+```markdown
+---
+name: delegation-mechanics          # = the directory name, always
+description: Read this when you actually delegate — …  # ONE line; states WHEN to read it
+---
+
+# Body — the procedure, in as much detail as the task needs
+```
+
+Only `name` and `description` are used. The catalog renders exactly those two (`- <name>: <description>`), which is why the description is written as a trigger ("Read this before…", "Read at the start of every editor run…") rather than a summary of contents. All 47 bundled skills conform: `name` equals the directory name and the description is a single line.
+
 ### `default.md` — minimal fallback
 
 The original "outo" prompt. Short, opinionated, deliberately sparse. Used when no style is set, or when `miniouto style set default` is run.
@@ -170,6 +218,7 @@ The original "outo" prompt. Short, opinionated, deliberately sparse. Used when n
 Key points:
 - 7 outo operating principles: be brief, lead with the answer, finish with text + no tool call (progress updates are text ALONGSIDE a tool call), treat tool results as loop input, match delegation scope to task size, never invent outputs, match the user's language, pass paths correctly when delegating.
 - A single legacy `<subagent>` block (named `"subagent"`, selected with `--role subagent`): 10 principles — treat the brief as the whole spec (no clarifying questions), be terse, prefer targeted `sed`/Python edits over full-file rewrites, read first, return useful extracted output (not full dumps), plan + execute + synthesize for multi-step work, spawn a nested run only when the subtask deserves its own context, finish with text + no tool call, tool results are loop input, match brief language, surface errors verbatim.
+- **Bundled skills (2)** — `web-research` and `computer-gui`. Minimal split on purpose: the body keeps everything else and gains one trigger per skill in the `<outo>` half ("Web search or research → read the `web-research` skill" in the Web access section; "before driving a GUI, read the `computer-gui` skill" in the Computer bullet); the `<subagent>` half carries the `web-research` trigger only (see [Bundled per-style skills](#bundled-per-style-skills)).
 
 ### `coding.md`: expert coding agent, minimal
 
@@ -182,6 +231,7 @@ only the load-bearing rules. Both halves are a short ruleset:
   absent, coding uses `uvx --from read-write-edit-tools rwe ...` rather
   than installing it. Bash handles search, commands, and deletion;
   delegation remains `miniouto chat` through Bash.
+- **Bundled skills (1)** — `web-research`, triggered by rule 5 of the outo half ("before any web search or external research, read the `web-research` skill"). The delegation detail is deliberately NOT split out: at ~6.5 KB the body is already small enough that a `delegation-mechanics` skill would buy nothing (see [Bundled per-style skills](#bundled-per-style-skills)).
 - **Eight rules** (outo half): follow matching skills (from the root that
   listed them — project-local `./skills/` and `./.agents/skills/` before the
   global `~/.agents/skills/`); read before editing and follow project
@@ -227,6 +277,7 @@ The prompt is an ordered stack; each section answers one question:
 - **Subagent roster (top-level tags)**: file-picker / thinker / editor / reviewer / validator — each a named tag in the file, loaded as that subagent's own system prompt.
 - **Web search and fetching**: `curl` with DuckDuckGo HTML is recommended;
   a matching web-access skill still takes precedence.
+- **Bundled skills (9)** — `web-research`, `computer-gui`, `delegation-mechanics`, `verification`, `design-analysis` (thinker), plus one per remaining role: `file-discovery` (file-picker), `implementation-craft` (editor), `code-review` (reviewer), `test-verification` (validator). Outo triggers sit at the end of the Web search and Computer sections, the Delegation section and the Verification section; each role body opens with "At the start of the task, read the `<skill>` SKILL.md and follow it". The roster table and the brief template live in `delegation-mechanics` (see [Bundled per-style skills](#bundled-per-style-skills)).
 
 ### `coding-work.md`: pragmatic senior engineer orchestrator
 
@@ -239,8 +290,10 @@ work is as much a failure as under-procedure on large work.
 
 The prompt is an ordered stack; each section answers one question:
 
-- **Environment** — `{cwd}` and `{skills}` (with explicit root order:
-  `./skills/` → `./.agents/skills/` → `~/.agents/skills/`).
+- **Environment** — `{cwd}` and `{skills}` (with explicit root order: the
+  BUNDLED root `~/.miniouto/skills/coding-work-skills/skills/` first, then
+  `./skills/` → `./.agents/skills/` → `~/.agents/skills/`; the section names
+  the three families — bundled, local, global — separately).
 - **Project rules come first — AGENTS.md**: same sweep as `coding-pro.md`
   (repo root, `./.agents/`, `./docs/`, nested copies; re-check mtime on
   later turns), then scan the skills list. First contact runs one batched
@@ -268,6 +321,7 @@ The prompt is an ordered stack; each section answers one question:
 - **Subagent roster (top-level tags)**: file-picker / code-searcher / directory-lister / researcher / thinker / editor / reviewer / validator — each a named tag in the file. Role-specific behavior is encoded in each tag's body: a file-picker does not edit; an editor does not review its own work; a validator does not change code to make a check pass.
 - **Web search and fetching**: `curl` with DuckDuckGo HTML is recommended;
   the researcher role carries the same executable search recipe.
+- **Bundled skills (11)** — `web-research`, `computer-gui`, `delegation-mechanics`, `verification`, plus one per role: `file-discovery` (file-picker), `code-search` (code-searcher), `repo-mapping` (directory-lister), `design-analysis` (thinker), `implementation-craft` (editor), `code-review` (reviewer), `test-verification` (validator). The researcher role has no skill of its own and is triggered to `web-research`. Outo triggers sit at the end of the Web search, Computer, Delegation and Verification sections; each role body opens with "Start of every run: read the `<skill>` skill". The roster table and the 6-section brief template live in `delegation-mechanics`; the Background-runs decision table stays in the body (see [Bundled per-style skills](#bundled-per-style-skills)).
 
 ### `coding-ultra.md`: MAX-mode execution orchestrator
 
@@ -305,7 +359,7 @@ are decided autonomously). It requires the following behaviors:
   "add rate limiting to the auth endpoints"), a mandatory self-check after
   every layer, and the "Handling results" contract (never wait, never poll,
   never re-ask; read the file the alarm names).
-- **Subagent roster (top-level tags)**: file-picker, code-searcher, glob-matcher, directory-lister, researcher-docs, researcher-web, commander, thinker, deep-thinker, generate-plan, editor, code-reviewer, validator, verifier, context-pruner, doc-reviewer, doc-bootstrapper — each a named tag in the file. Per-role tool whitelists and expected output shapes live in each tag's body.
+- **Subagent roster (top-level tags, 16 roles)**: file-picker, code-searcher, directory-lister, researcher-docs, researcher-web, thinker, deep-thinker, plan-architect, context-pruner, commander, editor, code-reviewer, spec-checker, validator, doc-writer, doc-reviewer — each a named tag in the file. Per-role tool whitelists and expected output shapes live in each tag's body.
 - **Canonical layer sequence (0–9)**: project onboarding → heavy context
   gathering → second-pass context → deep thinking + plan generation →
   best-of-N editors → multi-focus review → validation → final verification →
@@ -337,6 +391,7 @@ are decided autonomously). It requires the following behaviors:
 - **Execution know-how**: convergence as the layer-advance signal (never re-run a search a searcher returned); Layer 7 exercises the real surface; hypothesis-driven debugging with a `deep-thinker` consult after two failed fixes; one objective per brief.
 - **Web search and fetching**: `curl` with DuckDuckGo HTML is recommended;
   researcher-web carries the same executable search recipe.
+- **Bundled skills (21)** — `web-research`, `computer-gui`, `delegation-mechanics`, `verification`, `layer-procedures` (the L1–L9 procedures, one self-contained section per layer), `documentation-system` (the `.miniouto/docs/` tree, formats and sync procedure), `docs-research`, plus one per role: `file-discovery`, `code-search`, `repo-mapping`, `design-analysis` (thinker), `deep-analysis` (deep-thinker), `plan-authoring` (plan-architect), `context-pruning` (context-pruner), `validation-command` (commander), `implementation-craft` (editor), `code-review` (code-reviewer), `spec-checking` (spec-checker), `test-verification` (validator), `doc-writing` (doc-writer), `doc-review` (doc-reviewer). All 16 role bodies open with "At the start of the task, read the `<skill>` skill". Outo triggers name the skill from the Skills section, the web-search and Computer sections, the delegation and roster sections, the layer stack (L1/L5 → `layer-procedures`, `code-review`, `spec-checking`), the verification section and the documentation layer (see [Bundled per-style skills](#bundled-per-style-skills)).
 
 ---
 
@@ -385,6 +440,8 @@ Re-seeds all bundled styles from the miniouto package (same force-refresh that `
 
 The larger templates (`default.md`, `coding-pro.md`, `coding-work.md`, `coding-ultra.md`) include a **Skills — MANDATORY first check** section in their `<outo>` half (immediately before the tools list) and a mirror section in each named subagent's tag body as applicable. It instructs the agent to scan the skill catalog injected into its context (a name + one-line description listing, sourced from the default roots — the project's `./skills/` and `~/.agents/skills/`) before starting any work, and — when a skill matches the work's domain — to `cat` that skill's SKILL.md (and any files it references) and follow it as the primary workflow, taking precedence over the style's default workflow. It also tells the agent to name the matching skill in the delegation brief so the subagent follows it too. The minimal `coding.md` compresses this to a single rule ("if a listed skill matches the work, read its SKILL.md and follow it") in each role's prompt. Keep some form of this guidance when authoring a custom style; it is what makes installed skills actually get used.
 
+Since the bundled-skill split, every bundled style writes its skills token explicitly as `{skills:~/.miniouto/skills/<style>-skills/skills,./skills,./.agents/skills,~/.agents/skills}` (no bundled style uses the bare `{skills}` any more), so the catalog it scans is sourced from the **bundled** root first and then the project-local `./skills/`, `./.agents/skills/` and the global `~/.agents/skills/` — see [Bundled per-style skills](#bundled-per-style-skills). The three orchestrators spell the three families out in their Skills section (bundled / local / global, each catalog line naming its root); `default.md` and `coding.md` keep the shorter local-vs-global wording and simply carry the bundled entries ahead of them in the catalog. On top of this generic "scan the catalog" rule, each orchestrator now states **explicit triggers** naming the bundled skill to read at the moment a task calls for it.
+
 ### AGENTS.md guidance in bundled styles
 
 `coding-pro.md` and `coding-work.md` state that **`AGENTS.md` is read-only by default**: follow it, and modify it only on the user's explicit request in the conversation or when the file itself explicitly authorizes agent edits (a written self-update rule); a wrong or stale rule is surfaced in the report, never silently rewritten. The same protection covers the other instruction files (`AGENT.md`, `CLAUDE.md`, …). All four coding styles (`coding.md`, `coding-pro.md`, `coding-work.md`, `coding-ultra.md`) now **bake `{file:AGENTS.md}` into their outo bodies** (coding.md into both bodies), framed as explicitly-labelled AGENTS.md content: a 'What AGENTS.md is' explanation (project-root instructions — description, rules, cautions), the read-only-by-default rule (edit only on the user's explicit request or a written self-edit guide in the file), and a 'not found' notice means the project has no AGENTS.md. The token reads the file fresh whenever it changes (render-cached between changes); embedded content is in force exactly as if read. A style author can embed any other project file the same way.
@@ -395,7 +452,7 @@ The larger templates (`default.md`, `coding-pro.md`, `coding-work.md`, `coding-u
 
 ### Web access guidance in bundled styles
 
-Every bundled orchestrator except `coding.md` recommends `curl` via Bash with DuckDuckGo's HTML endpoint (`https://html.duckduckgo.com/html/?q=...`) for web search — no JavaScript, parseable with `grep`/`sed`/`awk`. `default.md` includes the full **Web access (search & fetch)** recipe in its `<outo>` half and in its single legacy `<subagent>` half; `coding-pro.md`, `coding-work.md`, and `coding-ultra.md` include a concise orchestrator-level section, with the executable curl recipe also present in the web researcher roles of the latter two. Web access remains **skill-first**: a matching skill (browser automation, scraping, search, platform-specific APIs) takes precedence over raw `curl`. `coding.md` is deliberately unchanged by this guidance. Never guess content from an unfetched page; surface fetch failures.
+Every bundled orchestrator except `coding.md` recommends `curl` via Bash with DuckDuckGo's HTML endpoint (`https://html.duckduckgo.com/html/?q=...`) for web search — no JavaScript, parseable with `grep`/`sed`/`awk`. `default.md` includes the full **Web access (search & fetch)** recipe in its `<outo>` half and in its single legacy `<subagent>` half; `coding-pro.md`, `coding-work.md`, and `coding-ultra.md` include a concise orchestrator-level section, with the executable curl recipe also present in the web researcher roles of the latter two. Web access remains **skill-first**: a matching skill (browser automation, scraping, search, platform-specific APIs) takes precedence over raw `curl`. `coding.md` is deliberately unchanged by this guidance. Never guess content from an unfetched page; surface fetch failures. What the split changed is where the *procedure* lives: all five styles now carry a trigger to read the bundled `web-research` skill (worded per style — `default.md` and `coding-work.md`: "Web search or research → read the `web-research` skill"; `coding.md`: "Before any web search or external research, read the `web-research` skill"; `coding-pro.md`: "When you do any web search or external research, read the `web-research` SKILL.md and follow it"; `coding-ultra.md`: "…are in the **`web-research`** skill: read it before any search, and again whenever a search fails or returns nothing"). The skill holds the multi-engine search, the block signatures, the curl-able APIs and the page-reading fallbacks; the short `curl` recipe above stays in the body as the immediate default — so `coding.md` gained the trigger and its 1-skill bundle, nothing else.
 
 ### Background waiting guidance in bundled styles
 

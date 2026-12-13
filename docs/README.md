@@ -16,7 +16,7 @@ This directory contains a complete reference for the project. Read [`architectur
 | [`core.md`](./core.md) | Chat loop, `RuntimeConfig` resolution, provider construction, context-window management, the explicit summarization + session hand-off, role mode, the inbox alarm hook, watchdogs, the cross-process inbox, spawn liveness markers, session ownership markers and automatic wake. |
 | [`tools.md`](./tools.md) | The Bash + media + Computer + `continue_session` tools — handlers, schemas, multimodal blocks, the `.art` screen-art channel, and why delegation is a Bash command. |
 | [`styles.md`](./styles.md) | Style document format (tag-as-name grammar: `<outo>` + role tags selected by `chat --role`), the five bundled templates. |
-| [`skills.md`](./skills.md) | Skill discovery from `./skills/` (project-local) and `~/.agents/skills/`, frontmatter schema. |
+| [`skills.md`](./skills.md) | Skill discovery from `./skills/` (project-local) and `~/.agents/skills/`, frontmatter schema, and the bundled per-style skills seeded under `~/.miniouto/skills/<style>-skills/skills/`. |
 | [`modelslist.md`](./modelslist.md) | modelslist (`https://modelslist.blp.sh`) integration: the root provider index, `modelLists source="modelslist"`, the `data` model envelope (`context_length`, `top_provider.max_completion_tokens`, `reasoning_options`), the 300-second cache, supported formats, and the `provider providers/models/add` CLI + TUI add flows. |
 | [`development.md`](./development.md) | Install, build, lint, release, contributing notes, known issues. |
 
@@ -57,7 +57,7 @@ src/miniouto/
 │   └── wake.py              # automatic wake: ensure_wake spawns `chat --alarms -c --name S` when nobody owns the session
 ├── storage/                 # Filesystem persistence         → see storage.md
 │   ├── __init__.py
-│   ├── paths.py             # ROOT, PROVIDERS_FILE, …, SESSION_INDEX_FILE, ensure_dirs()
+│   ├── paths.py             # ROOT, PROVIDERS_FILE, …, SESSION_INDEX_FILE, STYLE_SKILLS_DIR / BUNDLED_SKILLS_DIR, ensure_dirs()
 │   ├── providers.py         # Provider dataclass + TOML CRUD (with `source` field)
 │   ├── sessions.py          # SessionData/TurnRecord (schema v2, `cwd`) + JSON CRUD + the derived sessions-index.json lister
 │   ├── settings.py          # Settings dataclass (provider/model/style/session/theme) + TOML CRUD
@@ -77,7 +77,8 @@ src/miniouto/
 │   ├── coding.md            # expert coding agent, minimal
 │   ├── coding-pro.md        # senior staff engineer orchestrator
 │   ├── coding-work.md        # pragmatic senior engineer orchestrator
-│   └── coding-ultra.md      # MAX-mode execution orchestrator
+│   ├── coding-ultra.md      # MAX-mode execution orchestrator
+│   └── skills/              # per-style skill bundles: <style>/<skill>/SKILL.md (44 skills), seeded to ~/.miniouto/skills/
 ├── tui/                     # EMPTY placeholder (the TUI lives in the cli/tui/ package)
 └── utils/                   # EMPTY placeholder
 ```

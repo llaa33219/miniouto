@@ -869,7 +869,7 @@ Prints the file contents of `~/.miniouto/style/<name>.md` to stdout. If missing 
 
 File: `cli/skill.py`. Sub-app `app = typer.Typer(help="Manage agent skills.")`.
 
-**Read-only** over the two default roots — the invocation directory's `./skills/` and `~/.agents/skills/` (NOT `~/.miniouto/`) — local first.
+**Read-only** over the two default roots — the invocation directory's `./skills/` and `~/.agents/skills/` — local first. (Bundled per-style skills live under `~/.miniouto/skills/<style>-skills/skills/`, seeded by `ensure_dirs`; a style lists that root explicitly — the `skill` command itself still reads only the two default roots.)
 
 ### `skill list`
 

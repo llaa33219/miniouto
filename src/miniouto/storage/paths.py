@@ -29,7 +29,10 @@ COMPUTER_SCREENS_DIR = ROOT / "computer-screens"
 # (storage/session_config.py), so processes with different settings do not
 # redirect each other.
 SESSION_CONFIG_DIR = ROOT / "session-config"
+# Bundled per-style skill roots seeded as `<style>-skills/skills/<skill>/`.
+STYLE_SKILLS_DIR = ROOT / "skills"
 BUNDLED_STYLE_DIR = Path(__file__).parent.parent / "default_style"
+BUNDLED_SKILLS_DIR = BUNDLED_STYLE_DIR / "skills"
 
 # Bundled styles renamed at 0.8.1: the old seeded copy under ~/.miniouto/style/
 # is removed only while it still matches the renamed bundle byte-for-byte (a
@@ -44,11 +47,11 @@ _RENAMED_BUNDLED_STYLES: dict[str, str] = {
 def ensure_dirs() -> None:
     """Create the on-disk skeleton if missing, and refresh bundled defaults.
 
-    Bundled styles are force-refreshed: any installed file whose name matches
-    a bundled template is overwritten with the current bundled content (only
-    written when the content actually differs, to avoid needless disk churn).
-    User-created styles with names that do not match a bundled template are
-    left untouched.
+    Bundled styles and per-style skills are force-refreshed: any installed file
+    matching a bundled asset is overwritten with the current bundled content
+    (only written when the content actually differs, to avoid needless disk
+    churn). User-created styles and skills with names that do not match a
+    bundled asset are left untouched.
     """
 
     for p in (
@@ -71,7 +74,57 @@ def ensure_dirs() -> None:
             if not target.exists() or target.read_text(encoding="utf-8") != bundled_text:
                 target.write_text(bundled_text, encoding="utf-8")
 
+    _seed_bundled_skills()
     _remove_renamed_seeds()
+
+
+def _seed_bundled_skills() -> None:
+    """Seed bundled per-style skills into ``STYLE_SKILLS_DIR``.
+
+    Maps ``BUNDLED_SKILLS_DIR/<style>/<skill>/...`` to
+    ``STYLE_SKILLS_DIR/<style>-skills/skills/<skill>/...``. Bundled files are
+    written only when absent or when their bytes differ from the bundle; extra
+    skills or files added by the user under the target tree are preserved.
+    Best-effort: missing bundles or OS write errors (e.g. read-only storage)
+    are ignored so ``ensure_dirs()`` stays resilient.
+    """
+
+    try:
+        if not BUNDLED_SKILLS_DIR.is_dir():
+            return
+        style_dirs = sorted(p for p in BUNDLED_SKILLS_DIR.iterdir() if p.is_dir())
+    except OSError:
+        return
+
+    for style_dir in style_dirs:
+        dest_skills_root = STYLE_SKILLS_DIR / f"{style_dir.name}-skills" / "skills"
+        try:
+            skill_dirs = sorted(p for p in style_dir.iterdir() if p.is_dir())
+        except OSError:
+            continue
+        for skill_dir in skill_dirs:
+            _sync_skill_dir(skill_dir, dest_skills_root / skill_dir.name)
+
+
+def _sync_skill_dir(src_dir: Path, dest_dir: Path) -> None:
+    """Sync all files under ``src_dir`` into ``dest_dir`` without deleting extras."""
+
+    try:
+        src_files = sorted(p for p in src_dir.rglob("*") if p.is_file())
+    except OSError:
+        return
+
+    for src_file in src_files:
+        rel = src_file.relative_to(src_dir)
+        target = dest_dir / rel
+        try:
+            bundled_bytes = src_file.read_bytes()
+            if target.is_file() and target.read_bytes() == bundled_bytes:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(bundled_bytes)
+        except OSError:
+            continue
 
 
 def _remove_renamed_seeds() -> None:

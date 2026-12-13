@@ -16,6 +16,39 @@ Both roots sit outside `~/.miniouto/`, so skills stay portable: a project can ch
 
 A skill is a single directory containing one `SKILL.md` file. The directory name is the skill's identifier.
 
+## Bundled per-style skills (a third kind of root)
+
+Besides the two portable roots, every bundled style ships its own skill bundle under a **seeded root**:
+
+```
+src/miniouto/default_style/skills/<style>/<skill>/SKILL.md   # source — package data, ships with miniouto
+
+~/.miniouto/skills/                                          # seed target — UNDER ~/.miniouto/
+├── default-skills/skills/<skill>/SKILL.md                   # 2 skills
+├── coding-skills/skills/<skill>/SKILL.md                    # 1
+├── coding-work-skills/skills/<skill>/SKILL.md               # 12
+├── coding-pro-skills/skills/<skill>/SKILL.md                # 10
+└── coding-ultra-skills/skills/<skill>/SKILL.md              # 22
+```
+
+47 skills in total. They are **not discovered by default**: `{skills}` (the two default roots) does not list them. A style opts in by naming the root, and each bundled style lists its own root as the FIRST entry of its `{skills:…}` token:
+
+```
+{skills:~/.miniouto/skills/<style>-skills/skills,./skills,./.agents/skills,~/.agents/skills}
+```
+
+so the catalog that reaches the model lists the bundled skills first, then the project-local and global ones, each line naming the root it came from. To use a bundled style's skills from a custom style, copy that `{skills:…}` line.
+
+**Seeding policy.** `storage/paths.py` owns the mapping — `BUNDLED_SKILLS_DIR = BUNDLED_STYLE_DIR / "skills"` (source), `STYLE_SKILLS_DIR = ROOT / "skills"` (target) — and `ensure_dirs()` runs `_seed_bundled_skills()` on every CLI invocation:
+
+- A bundled file is written only when it is **absent or its bytes differ** from the package copy, so an unchanged tree costs no writes (the same force-refresh policy as the bundled style files, and the reason a bundled skill must never be hand-edited — the next run overwrites it).
+- **Supporting files** a `SKILL.md` references (anything else in the skill directory) are synced the same way.
+- **User additions are preserved**: a skill directory you add under `<style>-skills/skills/`, or an extra file you put inside a bundled one, is never deleted — the seeder only adds and overwrites bundled names.
+- Missing bundle directory or an OS error (e.g. read-only storage) is a silent no-op; `ensure_dirs()` must stay resilient.
+
+Unlike the two portable roots, these **are** affected by `MINIOUTO_HOME` (they are seeded under `ROOT`), and `miniouto skill list` / `skill show` do not list them — the CLI reads the two default roots only. Which skills a role actually reads is decided by the style's triggers, not by the catalog alone: see `docs/styles.md` § *Bundled per-style skills*.
+A skill is a single directory containing one `SKILL.md` file. The directory name is the skill's identifier.
+
 ## `SKILL.md` format
 
 ```markdown
@@ -163,3 +196,6 @@ Skills are intended to be:
 - **Cross-tool** — `~/.agents/skills/` is the Anthropic skill convention; other tools (Claude Code, etc.) read from the same location.
 
 The per-installation config (providers, styles, settings, sessions) lives in `~/.miniouto/` because it's environment-specific. Skills are content, not configuration.
+
+**The one exception: the bundled per-style skills** (above) are seeded **under** `~/.miniouto/skills/<style>-skills/skills/`. They are not user content — they are shipped defaults that miniouto owns and force-refreshes, exactly like the bundled style files in `~/.miniouto/style/` — so they follow `MINIOUTO_HOME` with the rest of the installation. This does not change the rule for *your* skills: the two portable roots stay outside `~/.miniouto/`, and `storage/skills.py` never reads the seeded tree by default (a style must name it).
+**The one exception: the bundled per-style skills** (above) are seeded **under** `~/.miniouto/skills/<style>-skills/skills/`. They are not user content — they are shipped defaults that miniouto owns and force-refreshes, exactly like the bundled style files in `~/.miniouto/style/` — so they follow `MINIOUTO_HOME` with the rest of the installation. This does not change the rule for *your* skills: the two portable roots stay outside `~/.miniouto/`, and `storage/skills.py` never reads the seeded tree by default (a style must name it).
