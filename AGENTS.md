@@ -17,7 +17,7 @@
 
 Three principles from `README.md`: **Minimalism** (no bloat — extend with styles), **Automation-friendly** (full CLI, TUI optional), **Fluidity** (adapts to any environment).
 
-**Version**: `0.13.1` (alpha). **Python**: `>=3.10`. **Build**: `hatchling`. **Console script**: `miniouto = "miniouto.cli:app"`.
+**Version**: `0.13.2` (alpha). **Python**: `>=3.10`. **Build**: `hatchling`. **Console script**: `miniouto = "miniouto.cli:app"`.
 
 ---
 
@@ -450,7 +450,7 @@ Grouping is a presentation concern: the TUI session picker renders two `Selectio
 
 | File | Purpose |
 |---|---|
-| `__init__.py` | `__version__ = "0.13.1"` |
+| `__init__.py` | `__version__ = "0.13.2"` |
 | `__main__.py` | `python -m miniouto` — same entrypoint as the console script (this is how a `--bg` child re-enters the command) |
 | `paths_runtime.py` | `INVOCATION_CWD: Path` (captured cwd at import, used by every tool to absolutize relative paths) |
 | `cli/__init__.py` | Typer `app`, root callback (TUI fallback), `status` command — its YAML ends with two live-process keys, `owners` and `wakes`, read through `cli/session.py:live_owners` / `live_wake_rows` (appended after the original ten, so a key-reading wrapper is unaffected) |
