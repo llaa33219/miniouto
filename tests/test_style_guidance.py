@@ -357,11 +357,13 @@ DETAILED_STYLE_FAMILY = ("coding-pro", "coding-work", "coding-ultra")
 # every style that ships a `computer-gui` skill
 ALL_BUNDLED_STYLES = (*DETAILED_STYLE_FAMILY, "default")
 EMBEDDED_TOKEN = "{file:AGENTS.md}"
-# The project-local roots must precede the global root inside the {skills:...}
-# token. The bundled per-style root (~/.miniouto/skills/<style>-skills/skills)
-# is listed first of all, so the assertion checks the project-local SUFFIX of
-# the root list rather than the whole token literal.
-PROJECT_LOCAL_SKILLS = "./skills,./.agents/skills,~/.agents/skills}"
+# Each {skills:DIR} token names ONE root and returns a bare list; the section
+# structure lives in the BODY as heading paragraphs. The style bundle comes
+# first, then the project-local roots, then the global root — the assertion
+# checks that ORDER of the single-root tokens in the body.
+STYLE_TOKEN = "{skills:{miniouto-home}/skills/coding-skills/skills}"
+PROJECT_TOKEN = "{skills:./skills}"
+GLOBAL_TOKEN = "{skills:~/.agents/skills}"
 
 
 @pytest.mark.parametrize("style", CODING_STYLE_FAMILY)
@@ -386,9 +388,68 @@ def test_every_coding_style_teaches_what_a_missing_agents_md_means(style: str) -
 def test_minimal_coding_points_skill_roots_at_the_project_first() -> None:
     for role in (None, "subagent"):
         body = _body("coding", role)
-        assert PROJECT_LOCAL_SKILLS in body
+        assert STYLE_TOKEN in body and PROJECT_TOKEN in body and GLOBAL_TOKEN in body
+        assert body.index(STYLE_TOKEN) < body.index(PROJECT_TOKEN) < body.index(GLOBAL_TOKEN)
         assert "{skills}" not in body
         assert "~/.agents/skills/<name>/SKILL.md" not in body
+
+
+# ── coding-ultra: the Skills section as explicit heading paragraphs, one token per root ─
+# A `{skills:DIR}` token returns a bare list under whatever heading the BODY gives it,
+# and lists only the root it names. So the section structure must live in the body:
+# three heading paragraphs, each followed by its own single-root token. These pin that
+# for every body of the style (the outo prompt and each role), so a token that silently
+# merges roots again, or a bundle path hardcoded to one machine, fails here.
+
+
+ULTRA_SINGLE_ROOT_TOKENS = (
+    "{skills:{miniouto-home}/skills/coding-ultra-skills/skills}",
+    "{skills:./skills}",
+    "{skills:./.agents/skills}",
+    "{skills:~/.agents/skills}",
+)
+ULTRA_SKILL_HEADINGS = ("**Style skills**", "**Project skills**", "**Global skills**")
+_SKILLS_TOKEN_RE = re.compile(r"\{skills(?::[^\n]*)?\}")
+
+
+def _ultra_bodies() -> list[tuple[str, str]]:
+    _, specs = parse_style((BUNDLED_STYLE_DIR / "coding-ultra.md").read_text(encoding="utf-8"))
+    return [("outo", _body("coding-ultra")), *[(spec.name, spec.prompt) for spec in specs]]
+
+
+def test_coding_ultra_bodies_split_skills_into_three_heading_paragraphs() -> None:
+    assert len(_ultra_bodies()) == 17  # the outo prompt plus every role
+
+    for name, body in _ultra_bodies():
+        assert _SKILLS_TOKEN_RE.findall(body) == list(ULTRA_SINGLE_ROOT_TOKENS), name
+        assert "{skills}" not in body, name  # the bare token would list BOTH default roots at once
+        positions = [body.index(h) for h in ULTRA_SKILL_HEADINGS]
+        tokens = [body.index(t) for t in ULTRA_SINGLE_ROOT_TOKENS]
+        # Style heading < its token < Project heading < its two tokens < Global heading < its token
+        assert positions[0] < tokens[0] < positions[1] < tokens[1] < tokens[2] < positions[2] < tokens[3], name
+        # Each heading line is followed at once by ITS first token (Project then adds its second)
+        first_tokens = ULTRA_SINGLE_ROOT_TOKENS[:2] + ULTRA_SINGLE_ROOT_TOKENS[3:]
+        for heading, token in zip(ULTRA_SKILL_HEADINGS, first_tokens, strict=True):
+            between = body.split(heading, 1)[1].split(token, 1)[0]
+            assert between.count("\n") == 1, (name, heading)
+
+        assert body.count("**") >= 6, name  # every heading is bold in the body, not supplied by the token
+
+
+def test_coding_ultra_skills_guidance_points_at_the_body_paragraphs_not_catalog_sections() -> None:
+    body = _body("coding-ultra")
+
+    # The guidance describes the three paragraphs the body itself writes ...
+    for heading in ULTRA_SKILL_HEADINGS:
+        assert heading in body
+    assert "delivered under the **Style skills**, **Project skills**, and **Global skills** paragraphs" in body
+    assert "Read them in that precedence order" in body
+    # ... never a section header or an automatic bundle listing the token no longer produces
+    assert "grouped into sections whose headers name the root" not in body
+    assert "is listed automatically" not in body
+    assert "Each section header names the root" not in body
+    # The bundle is reached only through the dynamic home token, never a machine's absolute path
+    assert "~/.miniouto/skills" not in body and "/home/" not in body
 
 
 @pytest.mark.parametrize("style", DETAILED_STYLE_FAMILY)

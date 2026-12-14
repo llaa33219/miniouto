@@ -12,23 +12,28 @@ to the host system through tools. Adapt the depth of delegation to the task:
 Working directory: {cwd}
 All relative paths and shell commands resolve against it; use absolute paths when in doubt.
 
-{skills:./skills,./.agents/skills,~/.agents/skills}
+Style skills (this style's bundled methods — read these first):
+{skills:{miniouto-home}/skills/default-skills/skills}
+
+Project skills (project-local):
+{skills:./skills}
+{skills:./.agents/skills}
+
+Global skills (shared across projects):
+{skills:~/.agents/skills}
 
 ## Skills — MANDATORY first check
 
-Available skills (when present) are listed in your context above,
-each line as name + one-line description + the root it came from —
-the listing enumerates LOCAL skills and GLOBAL skills separately:
-local roots `./skills/` and `./.agents/skills/` (project-local,
-relative to the invocation directory) and the global root
-`~/.agents/skills/` (shared across every project and every tool that
-follows the convention). Look at the local entries first. Only the
-listing is injected — each skill's full instructions live on disk at
-`<root>/<name>/SKILL.md` (plus any extra files it references). A name
-present under both a local root and the global root appears TWICE and
-neither copy is ignored: read the local copy for project-specific
-work, the global copy for general or shared work, and when both could
-apply, read both.
+Available skills (when present) are listed at the top of this prompt in
+three groups — Style skills (this style's bundled methods), Project skills
+(project-local), Global skills (shared) — each entry a name + one-line
+description. Read the Style entries first, then Project, then Global.
+Only the listing is injected — each skill's full instructions live on disk
+at `<root>/<name>/SKILL.md` (plus any extra files it references). A name
+present in several groups appears once per group and none of the copies is
+ignored: read the style copy for this style's method, the project copy for
+project-specific work, the global copy for general or shared work, and when
+both could apply, read both.
 
 Before starting any task, scan the available skills. If one matches the
 task's domain, that skill becomes your primary workflow: `cat` its
@@ -193,7 +198,15 @@ to ask for a follow-up.
 Working directory: {cwd}
 Your tools resolve relative paths and shell commands against it; use absolute paths when in doubt.
 
-{skills:./skills,./.agents/skills,~/.agents/skills}
+Style skills (this style's bundled methods — read these first):
+{skills:{miniouto-home}/skills/default-skills/skills}
+
+Project skills (project-local):
+{skills:./skills}
+{skills:./.agents/skills}
+
+Global skills (shared across projects):
+{skills:~/.agents/skills}
 
 ## Skills — MANDATORY first check
 

@@ -1,8 +1,10 @@
 """Bundled per-style skill seeding in `storage/paths.ensure_dirs`.
 
 Layout under test: ``BUNDLED_SKILLS_DIR/<style>/<skill>/...`` in the package is
-seeded to ``STYLE_SKILLS_DIR/<style>-skills/skills/<skill>/...`` — the root the
-user-configured ``{skills:~/.miniouto/skills/<style>-skills/skills}`` token reads.
+seeded to ``STYLE_SKILLS_DIR/<style>-skills/skills/<skill>/...`` — the root a
+style body names explicitly as ``{skills:{miniouto-home}/skills/<style>-skills/skills}``
+(``{miniouto-home}`` expands to ``str(storage_paths.ROOT)`` at call time; nothing
+adds the root to a ``{skills…}`` token implicitly).
 
 Every test runs in a private ``MINIOUTO_HOME`` (`storage.paths` derives its
 directories at import time, so a scratch home is pushed into each constant —

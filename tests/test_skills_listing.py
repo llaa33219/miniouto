@@ -16,6 +16,7 @@ import pytest
 from typer.testing import CliRunner
 
 from miniouto.cli import skill as skill_mod
+from miniouto.core import runtime as rt
 from miniouto.storage import paths as storage_paths
 from miniouto.storage import settings as settings_store
 from miniouto.storage import skills as skill_store
@@ -209,8 +210,8 @@ def test_a_bundled_copy_outranks_the_project_and_global_ones(
     # When: the skill is fetched by name
     skill = skill_store.get_skill("shared")
 
-    # Then: the bundled copy wins — the same precedence the catalog's
-    # Style → Project → Global sections teach
+    # Then: the bundled copy wins — a NAME lookup searches bundle → project
+    # → global, independently of what any `{skills}` catalog lists
     assert skill is not None
     assert (skill.description, skill.directory) == ("the style copy", bundle)
 
@@ -327,6 +328,34 @@ def test_list_skills_does_not_include_the_bundles(
     assert [s.name for s in skill_store.list_skills()] == ["alpha"]
 
 
+def test_the_skills_token_does_not_add_a_bundle_even_for_its_own_style(
+    monkeypatch: pytest.MonkeyPatch, roots: tuple[Path, Path]
+) -> None:
+    # Given: a `probe` bundle, plus a project skill — and the active style IS
+    # `probe`, so an implicit bundle would have every excuse to appear
+    local, _ = roots
+    bundle = _bundle(storage_paths.STYLE_SKILLS_DIR, "probe", "probe-method", "the probe way")
+    _skill(local, "alpha", "the local one")
+    monkeypatch.setattr(skill_store, "current_style_name", lambda: "probe")
+    # The token resolves its default roots against the RUNTIME's cwd module
+    # attribute, not the store's, so it is pointed at the project dir too
+    monkeypatch.setattr(rt, "INVOCATION_CWD", local.parent)
+    rt.clear_token_render_caches()
+
+    # When: the bare token is expanded under that style
+    expanded = rt.expand_prompt_tokens("{skills}", session="s", style="probe")
+
+    # Then: only the default roots are listed — the bundle is reachable by
+    # NAME, never by an implicit `{skills}` inclusion
+    assert [line for line in expanded.splitlines() if line.startswith("- ")] == [
+        "- alpha: the local one"
+    ]
+    assert "probe-method" not in expanded
+    # ...while the name lookup still finds the bundle: a separate feature
+    skill = skill_store.get_skill("probe-method", style="probe")
+    assert skill is not None and skill.directory == bundle
+
+
 # ── `skill show`: the CLI over get_skill ─────────────────────────────────────
 
 
@@ -371,8 +400,8 @@ def test_skill_show_prefers_the_active_styles_bundle_over_the_project_copy(
     # When: shown by name
     result = runner.invoke(skill_mod.app, ["show", "shared"])
 
-    # Then: the bundled copy is the one printed — the same precedence the
-    # catalog teaches (style > project > global)
+    # Then: the bundled copy is the one printed — the name lookup's own
+    # precedence (bundle > project > global), independent of the catalog
     assert result.exit_code == 0, result.output
     assert "Description: the style copy" in result.output
     assert f"Location: {bundle}/shared/" in result.output

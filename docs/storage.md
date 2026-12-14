@@ -22,9 +22,9 @@ All paths are rooted at `~/.miniouto/` and can be overridden via the `MINIOUTO_H
 ├── skills/                        # BUNDLED per-style skills, seeded + force-refreshed by ensure_dirs() (65 skills)
 │   ├── default-skills/skills/<skill>/SKILL.md       # from src/miniouto/default_style/skills/default/ (2 skills)
 │   ├── coding-skills/skills/<skill>/SKILL.md        # 1
-│   ├── coding-work-skills/skills/<skill>/SKILL.md   # 11
-│   ├── coding-pro-skills/skills/<skill>/SKILL.md    # 9
-│   └── coding-ultra-skills/skills/<skill>/SKILL.md  # 21
+│   ├── coding-work-skills/skills/<skill>/SKILL.md   # 18
+│   ├── coding-pro-skills/skills/<skill>/SKILL.md    # 16
+│   └── coding-ultra-skills/skills/<skill>/SKILL.md  # 28
 ├── sessions/
 │   └── <name>.json               # conversation history per session
 ├── sessions-index.json           # DERIVED lister index for sessions/ (core of `list_sessions_with_meta`); rebuildable
@@ -48,7 +48,7 @@ All paths are rooted at `~/.miniouto/` and can be overridden via the `MINIOUTO_H
 
 Skills live **outside** `~/.miniouto/`, in two default roots: the invocation directory's `./skills/<name>/SKILL.md` (project-local, first) and `~/.agents/skills/<name>/SKILL.md` (the Anthropic convention). `storage.skills.list_skills(None)` reads both in that order; `list_skills(directory)` reads a named root — that is how a style's `{skills:<dir>…}` token lists project-local or Claude-style skill directories; only the default root is the harness-wide convention. See `docs/skills.md`.
 
-The `skills/` tree in the diagram above is the **one exception**: it holds miniouto's own bundled per-style skills, seeded from the package (see `ensure_dirs()` step 3 below) — shipped defaults, not user content. A `{skills…}` token in a bundled style leads with that style's root automatically (`core/runtime.py:_resolve_skill_roots` adds `STYLE_SKILLS_DIR/<style>-skills/skills` when it exists — the body never spells the path, so it follows `MINIOUTO_HOME`), which is how the tree reaches the catalog: `list_skills(None)` does not read it and `miniouto skill list` does not show it, while `get_skill(name, style=…)` searches the bundles first, so `miniouto skill show <name>` finds a bundled skill by name. See `docs/skills.md` § *Bundled per-style skills*.
+The `skills/` tree in the diagram above is the **one exception**: it holds miniouto's own bundled per-style skills, seeded from the package (see `ensure_dirs()` step 3 below) — shipped defaults, not user content. Nothing adds this tree to a catalog implicitly (`core/runtime.py:_resolve_skill_roots(arg)` takes no style): a bundled style names its own root in a **Style skills** paragraph as `{skills:{miniouto-home}/skills/<style>-skills/skills}` — the `{miniouto-home}` token is replaced with `str(storage_paths.ROOT)` at call time, before the `{skills…}` pass, so the body never hardcodes the path and it follows `MINIOUTO_HOME` — and that spelling is the only way the tree reaches the catalog: `list_skills(None)` does not read it and `miniouto skill list` does not show it, while `get_skill(name, style=…)` searches the bundles first, so `miniouto skill show <name>` finds a bundled skill by name. See `docs/skills.md` § *Bundled per-style skills*.
 
 One more tree lives **outside** `~/.miniouto/` as well, and **project-local by design** — summary documents, under the directory miniouto was invoked from:
 
@@ -645,7 +645,7 @@ The fetcher tries three candidate URL suffixes (`/style-md/`, `/tree/main/style-
 
 ### `storage.skills`
 
-See `docs/skills.md` for the full schema. Lives outside `~/.miniouto/`, in `./skills/<name>/SKILL.md` (project-local, default-listed first) or `~/.agents/skills/<name>/SKILL.md`; `list_skills(directory)` accepts any other root a style names. The bundled per-style skills under `~/.miniouto/skills/<style>-skills/skills/` are **not** part of these defaults — they are seeded by `storage.paths.ensure_dirs()` (not by this module) and reach the catalog because `core/runtime.py:_resolve_skill_roots` adds the current style's bundle root as the FIRST root of every `{skills…}` token automatically (the style body never names the path). `list_skills(None)` does not see them; `bundled_roots(style=None)` lists them (that style's bundle first, then the rest alphabetically) and `get_skill(name, *, style=None)` searches **bundle → project → global**, which is what `miniouto skill show` relies on.
+See `docs/skills.md` for the full schema. Lives outside `~/.miniouto/`, in `./skills/<name>/SKILL.md` (project-local, default-listed first) or `~/.agents/skills/<name>/SKILL.md`; `list_skills(directory)` accepts any other root a style names. The bundled per-style skills under `~/.miniouto/skills/<style>-skills/skills/` are **not** part of these defaults — they are seeded by `storage.paths.ensure_dirs()` (not by this module) and reach the catalog only when a style body names the root — `{skills:{miniouto-home}/skills/<style>-skills/skills}`, where `{miniouto-home}` expands to `str(storage_paths.ROOT)` at call time; `core/runtime.py:_resolve_skill_roots(arg)` adds nothing on its own. `list_skills(None)` does not see them; `bundled_roots(style=None)` lists them (that style's bundle first, then the rest alphabetically) and `get_skill(name, *, style=None)` searches **bundle → project → global**, which is what `miniouto skill show` relies on.
 
 ### `storage.toml_io`
 

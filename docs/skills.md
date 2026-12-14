@@ -31,13 +31,21 @@ src/miniouto/default_style/skills/<style>/<skill>/SKILL.md   # source — packag
 └── coding-ultra-skills/skills/<skill>/SKILL.md              # 28
 ```
 
-65 skills in total. They are **not part of the two default roots** (`miniouto skill list` does not show them), but they reach the catalog automatically: a `{skills…}` token **always leads with the current style's own bundle root** (`STYLE_SKILLS_DIR/<style>-skills/skills`, when it exists on disk — `core/runtime.py:_resolve_skill_roots(arg, style)`), so a bundled style never spells its own bundle path. Each bundled style writes its token as:
+65 skills in total. They are **not part of the two default roots** (`miniouto skill list` does not show them), and nothing adds them to a catalog implicitly: a `{skills…}` token lists exactly the directories it names (`core/runtime.py:_resolve_skill_roots(arg)` takes no style), so a body reaches a bundle only by naming its root. A bundled style does that in its **Style skills** paragraph through the `{miniouto-home}` token, and places one single-root token per paragraph for the rest:
 
 ```
-{skills:./skills,./.agents/skills,~/.agents/skills}
+Style skills (this style's bundled methods):
+{skills:{miniouto-home}/skills/<style>-skills/skills}
+
+Project skills (project-local):
+{skills:./skills}
+{skills:./.agents/skills}
+
+Global skills:
+{skills:~/.agents/skills}
 ```
 
-and the catalog that reaches the model is split into **three sections — Style / Project / Global**, in that precedence order: the bundle's skills come first (under a **Style skills** header that names the bundle root once), then the project-local and global ones, each entry a bare `- <name>: <description>` (no per-line path). The bundled styles do not use the bare `{skills}`: it would mean the bundle plus the two default roots only, and `./.agents/skills/` is not a default root — so they spell the three roots out, and the bundle is still added in front of them. A **custom style gets no bundle of its own**, so from a custom style the way to reach a bundled style's skills is to name that root explicitly (`{skills:~/.miniouto/skills/<style>-skills/skills,./skills,…}`), and the catalog files it under **Style skills** because of where it lives, not how it was spelled.
+Each token renders a **plain list** — the `# Available Skills` header, its read-the-skill instruction, and one `- <name>: <description>` line per skill, with no path on the line because the root is single. The **Style / Project / Global structure is the body's own prose**: the titles, their order and their precedence live in the paragraphs, not in the catalog — the token never emits a section header or a priority note. The bundled styles do not use the bare `{skills}`: it would mean the two default roots only, and `./.agents/skills/` is not a default root — so they spell each root out, one per paragraph, and avoid the comma-separated multi-root spelling (allowed but discouraged; when used the first root leads and each entry names its root). A **custom style gets no bundle of its own**, so from a custom style the way to reach a bundled style's skills is to add the same `{skills:{miniouto-home}/skills/<style>-skills/skills}` paragraph. `{miniouto-home}` expands to `str(storage_paths.ROOT)` — the absolute `MINIOUTO_HOME` — at call time and BEFORE the `{skills…}` pass, so the token never hardcodes a path and no nested parsing is involved.
 
 **Seeding policy.** `storage/paths.py` owns the mapping — `BUNDLED_SKILLS_DIR = BUNDLED_STYLE_DIR / "skills"` (source), `STYLE_SKILLS_DIR = ROOT / "skills"` (target) — and `ensure_dirs()` runs `_seed_bundled_skills()` on every CLI invocation:
 
@@ -46,7 +54,7 @@ and the catalog that reaches the model is split into **three sections — Style 
 - **User additions are preserved**: a skill directory you add under `<style>-skills/skills/`, or an extra file you put inside a bundled one, is never deleted — the seeder only adds and overwrites bundled names.
 - Missing bundle directory or an OS error (e.g. read-only storage) is a silent no-op; `ensure_dirs()` must stay resilient.
 
-Unlike the two portable roots, these **are** affected by `MINIOUTO_HOME` (they are seeded under `ROOT`), and the bundle root is read at call time so it follows a moved home. `miniouto skill list` reads the two default roots only, so it does not show them; `miniouto skill show <name>` **does** — `get_skill(name, style)` searches the style bundles first, then project, then global, so a name the catalog advertised is always showable by name. Which skills a role actually reads is decided by the style's triggers, not by the catalog alone: see `docs/styles.md` § *Bundled per-style skills*.
+Unlike the two portable roots, these **are** affected by `MINIOUTO_HOME` (they are seeded under `ROOT`), and the `{miniouto-home}` token a body names the root with is read at call time, so the spelled path follows a moved home. `miniouto skill list` reads the two default roots only, so it does not show them; `miniouto skill show <name>` **does** — `get_skill(name, style)` searches the style bundles first, then project, then global, so a name the catalog advertised is always showable by name. Which skills a role actually reads is decided by the style's triggers, not by the catalog alone: see `docs/styles.md` § *Bundled per-style skills*.
 A skill is a single directory containing one `SKILL.md` file. The directory name is the skill's identifier.
 
 ## `SKILL.md` format
@@ -98,7 +106,7 @@ Free-form Markdown. This is the actual prompt content. Skills typically describe
 
 ## How skills reach the prompt
 
-Skills are **lazy-loaded**, and nothing is added to a prompt implicitly any more: the catalog appears exactly where a style body places `{skills}` or `{skills:<dir>…}`. The roots come from `core/runtime.py:_resolve_skill_roots(arg, style)` — the current style's bundle root first (when it exists on disk), then the token's argument list, or the two default roots for a bare `{skills}` — and `core/runtime.py:_skills_catalog(roots)` renders them:
+Skills are **lazy-loaded**, and nothing is added to a prompt implicitly any more: the catalog appears exactly where a style body places `{skills}` or `{skills:<dir>…}`, and it lists exactly the roots the token names. The roots come from `core/runtime.py:_resolve_skill_roots(arg)` — the token's argument list, or the two default roots for a bare `{skills}`; no style bundle is ever prepended — and `core/runtime.py:_skills_catalog(roots)` renders them:
 
 ```python
 def _skills_catalog(roots: list[Path]) -> str:
@@ -107,23 +115,19 @@ def _skills_catalog(roots: list[Path]) -> str:
         return ""
     # "# Available Skills", a note that each skill lives in its own directory
     # (<root>/<name>/) and its SKILL.md should be read via Bash when a task
-    # matches, plus a priority note (style → project → global); then one
-    # "## <Section> (<subtitle>) — <root>/<name>/ …" header per NON-EMPTY
-    # section (Style / Project / Global, roots classified by WHERE they live)
-    # and bare "- <name>: <description>" lines under it (no per-line path).
+    # matches, then bare "- <name>: <description>" lines (root order, then
+    # name); a single root carries no path, several roots name their root.
 ```
 
 The prompt shape is therefore:
 
 - a `# Available Skills` heading;
 - a short instruction telling the model that each skill lives in its own directory (`<root>/<name>/`) and that it should read the SKILL.md (and the files it references) via Bash when a task matches, so skill instructions take precedence over the default workflow;
-- a one-line **priority note**: *Style skills first, then project, then global* — a name in several sections means read the style copy for this style's method, the project copy for project-specific work, the global one for general;
-- one `## <Section> (<subtitle>) — <root>/<name>/ [or <root>/<name>/…]` header per **non-empty** section, in the order **Style skills → Project skills → Global skills**, each header naming that section's roots once;
-- under each header, one bare `- <name>: <description>` line per skill — **no path on the entry line**; the section header is where the path lives. A section with no visible skill is omitted entirely.
+- one bare `- <name>: <description>` line per skill — **no section headers, no priority note**. With a single root the entries carry no path (the instruction already names the root); with several roots listed comma-separated each entry names the root it came from. A root that yields nothing visible is dropped from the catalog entirely.
 
 The full SKILL.md body is NOT injected; the agent reads it on demand. If a body names no skills token, the model is told about no skills; if the roots yield nothing visible, the token expands to the empty string (no catalog block at all).
 
-**Which directories are listed is the style's bundle first, then (by default) two roots, and beyond that the token's choice.** Every `{skills…}` token leads with the **current style's bundled root** (`STYLE_SKILLS_DIR/<style>-skills/skills`) when it exists on disk — added automatically by `_resolve_skill_roots(arg, style)`, never spelled in the body, and not duplicated when a body lists it itself. `{skills}` (and `{skills:}`) then reads the default roots — the invocation directory's `./skills/` **first**, then `~/.agents/skills` — so project-local skills take precedence and a name installed in both is listed twice, once under each root's section; `{skills:<dir>[,<dir>…]}` reads the named roots instead of the defaults — `~` is expanded, a relative path resolves against the directory miniouto was invoked from, missing or unreadable roots are skipped silently, and within a section entries are ordered by root order then name (a name present in two roots is listed in each section it lives in). The underlying `storage/skills.py:list_skills(directory)` takes that directory, with `None` meaning **both** default roots — `default_roots()` resolves them to `[<invocation cwd>/skills, SKILLS_DIR]`. See `docs/styles.md` § Dynamic tokens.
+**Which directories are listed is the token's choice, nothing more.** `{skills}` (and `{skills:}`) reads the default roots — the invocation directory's `./skills/` **first**, then `~/.agents/skills` — so project-local skills take precedence and a name installed in both is listed twice, once with each root; `{skills:<dir>[,<dir>…]}` reads the named roots instead of the defaults — `~` is expanded, a relative path resolves against the directory miniouto was invoked from, missing or unreadable roots are skipped silently, and entries are ordered by root order then name (a name present in two roots is listed once per root). Listing several roots comma-separated is allowed but **discouraged** — one token per directory keeps each catalog a plain list under its own heading in the body — and when several are listed the first root leads. **Sections are the body's business, not the token's**: a style that wants Style / Project / Global groups writes those paragraphs itself and places one single-root token under each; the bundled styles do exactly that, reaching their own bundle with `{skills:{miniouto-home}/skills/<style>-skills/skills}` (see *Bundled per-style skills* above). The underlying `storage/skills.py:list_skills(directory)` takes that directory, with `None` meaning **both** default roots — `default_roots()` resolves them to `[<invocation cwd>/skills, SKILLS_DIR]`. See `docs/styles.md` § Dynamic tokens.
 
 ## CLI
 
@@ -203,4 +207,4 @@ Skills are intended to be:
 
 The per-installation config (providers, styles, settings, sessions) lives in `~/.miniouto/` because it's environment-specific. Skills are content, not configuration.
 
-**The one exception: the bundled per-style skills** (above) are seeded **under** `~/.miniouto/skills/<style>-skills/skills/`. They are not user content — they are shipped defaults that miniouto owns and force-refreshes, exactly like the bundled style files in `~/.miniouto/style/` — so they follow `MINIOUTO_HOME` with the rest of the installation. This does not change the rule for *your* skills: the two portable roots stay outside `~/.miniouto/`, and `list_skills(None)` never reads the seeded tree (the bundles reach the catalog through the `{skills…}` token's automatic first root, and `get_skill` through its own bundle search).
+**The one exception: the bundled per-style skills** (above) are seeded **under** `~/.miniouto/skills/<style>-skills/skills/`. They are not user content — they are shipped defaults that miniouto owns and force-refreshes, exactly like the bundled style files in `~/.miniouto/style/` — so they follow `MINIOUTO_HOME` with the rest of the installation. This does not change the rule for *your* skills: the two portable roots stay outside `~/.miniouto/`, and `list_skills(None)` never reads the seeded tree (the bundles reach the catalog only when a body names the root, `{skills:{miniouto-home}/skills/<style>-skills/skills}`, and `get_skill` through its own bundle search).

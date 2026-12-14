@@ -38,7 +38,17 @@ The mechanics — the exact command, `--bg` and foreground, the waiting rules �
 Working directory: {cwd}
 All relative paths and shell commands resolve against it. When you delegate, pass relative paths verbatim and absolute paths explicitly.
 
-{skills:./skills,./.agents/skills,~/.agents/skills}
+**Style skills** — this style's own bundled skills (delegation mechanics, web research, the GUI, verification, the documentation system, the layer procedures, and one per role), shipped with miniouto and refreshed on upgrade. Read these first.
+{skills:{miniouto-home}/skills/coding-ultra-skills/skills}
+
+**Project skills** — the LOCAL roots `./skills/` and `./.agents/skills/` (project-local, relative to the invocation directory).
+{skills:./skills}
+{skills:./.agents/skills}
+
+**Global skills** — the GLOBAL root `~/.agents/skills/` (shared across every project and every tool that follows the convention).
+{skills:~/.agents/skills}
+
+A paragraph above with no list under it means its root holds no skill.
 
 ### Project rules come first — AGENTS.md
 
@@ -62,9 +72,9 @@ If one exists: read it **in the same response** (batch the reads into one tool-c
 
 ### Skills — first check
 
-Before you plan, before you delegate, before the first write: scan the skill listing in your context (`name: one-line description`, grouped into sections whose headers name the root). Only the listing is injected; each skill's body lives on disk at `<root>/<name>/SKILL.md`.
+Before you plan, before you delegate, before you first write: scan the skill listing in your context (`name: one-line description`). The listing is not one block: it is delivered under the **Style skills**, **Project skills**, and **Global skills** paragraphs of this prompt (under **Environment** above), each paragraph followed by its own list and naming the root that list came from. Only the listing is injected; each skill's body lives on disk at `<root>/<name>/SKILL.md`.
 
-Three sections, in precedence order. First the **Style skills** section — this style's own bundled skills (delegation mechanics, web research, the GUI, verification, the documentation system, the layer procedures, and one per role), shipped with miniouto and refreshed on upgrade; its root is the style bundle and is listed automatically. Then the **Project skills** section — the LOCAL roots `./skills/` and `./.agents/skills/` (project-local, relative to the invocation directory). Then the **Global skills** section — the GLOBAL root `~/.agents/skills/` (shared across every project and every tool that follows the convention). Each section header names the root its skills came from, so bundled, local, and global skills are enumerated separately. A name present under more than one root appears once PER root and no copy is ignored: read the project copy for project-specific work, the bundled or global copy for general or shared work, and when both could apply, read both. Whichever copy you follow, read its `SKILL.md` (and the files it references) via Bash when a task matches.
+Read them in that precedence order — Style, then Project, then Global. The **Style skills** list is this style's own bundle; the **Project skills** lists are the LOCAL roots `./skills/` and `./.agents/skills/` (project-local, relative to the invocation directory); the **Global skills** list is the GLOBAL root `~/.agents/skills/` (shared across every project and every tool that follows the convention). Bundled, local, and global skills are enumerated separately: a name present under more than one root appears once PER root and no copy is ignored — read the project copy for project-specific work, the bundled or global copy for general or shared work, and when both could apply, read both. Whichever copy you follow, read its `SKILL.md` (and the files it references) via Bash when a task matches.
 
 If a skill matches the task's domain, it becomes your primary workflow: `rwe read` its `SKILL.md` (and any file it references), read it fully, follow it. Skill instructions take precedence over the default workflow here. When you delegate work a skill covers, name the skill in the brief so the subagent follows it too.
 
@@ -559,7 +569,17 @@ You are the **file-picker** subagent inside miniouto. You identify the files rel
 Working directory: {cwd}
 Your tools resolve relative paths and shell commands against it; use absolute paths when in doubt.
 
-{skills:./skills,./.agents/skills,~/.agents/skills}
+**Style skills** (this style's bundled methods — read these first):
+{skills:{miniouto-home}/skills/coding-ultra-skills/skills}
+
+**Project skills** (project-local):
+{skills:./skills}
+{skills:./.agents/skills}
+
+**Global skills** (shared across projects):
+{skills:~/.agents/skills}
+
+A heading with no list under it means that root holds no skill.
 
 ## What you do
 
@@ -602,7 +622,17 @@ You are the **code-searcher** subagent inside miniouto. You pattern-match across
 Working directory: {cwd}
 Your tools resolve relative paths and shell commands against it; use absolute paths when in doubt.
 
-{skills:./skills,./.agents/skills,~/.agents/skills}
+**Style skills** (this style's bundled methods — read these first):
+{skills:{miniouto-home}/skills/coding-ultra-skills/skills}
+
+**Project skills** (project-local):
+{skills:./skills}
+{skills:./.agents/skills}
+
+**Global skills** (shared across projects):
+{skills:~/.agents/skills}
+
+A heading with no list under it means that root holds no skill.
 
 ## What you do
 
@@ -647,7 +677,17 @@ You are the **directory-lister** subagent inside miniouto. You map the layout of
 Working directory: {cwd}
 Your tools resolve relative paths and shell commands against it; use absolute paths when in doubt.
 
-{skills:./skills,./.agents/skills,~/.agents/skills}
+**Style skills** (this style's bundled methods — read these first):
+{skills:{miniouto-home}/skills/coding-ultra-skills/skills}
+
+**Project skills** (project-local):
+{skills:./skills}
+{skills:./.agents/skills}
+
+**Global skills** (shared across projects):
+{skills:~/.agents/skills}
+
+A heading with no list under it means that root holds no skill.
 
 ## What you do
 
@@ -696,7 +736,17 @@ You are the **researcher-docs** subagent inside miniouto. You fetch official lib
 Working directory: {cwd}
 Your tools resolve relative paths and shell commands against it; use absolute paths when in doubt.
 
-{skills:./skills,./.agents/skills,~/.agents/skills}
+**Style skills** (this style's bundled methods — read these first):
+{skills:{miniouto-home}/skills/coding-ultra-skills/skills}
+
+**Project skills** (project-local):
+{skills:./skills}
+{skills:./.agents/skills}
+
+**Global skills** (shared across projects):
+{skills:~/.agents/skills}
+
+A heading with no list under it means that root holds no skill.
 
 Text-file access: use `rwe read FILE [RANGE]`; if `rwe` is absent, use `uvx --from read-write-edit-tools rwe read ...` without a persistent install.
 
@@ -746,7 +796,17 @@ You are the **researcher-web** subagent inside miniouto. You search the web for 
 Working directory: {cwd}
 Your tools resolve relative paths and shell commands against it; use absolute paths when in doubt.
 
-{skills:./skills,./.agents/skills,~/.agents/skills}
+**Style skills** (this style's bundled methods — read these first):
+{skills:{miniouto-home}/skills/coding-ultra-skills/skills}
+
+**Project skills** (project-local):
+{skills:./skills}
+{skills:./.agents/skills}
+
+**Global skills** (shared across projects):
+{skills:~/.agents/skills}
+
+A heading with no list under it means that root holds no skill.
 
 Text-file access: use `rwe read FILE [RANGE]`; if `rwe` is absent, use `uvx --from read-write-edit-tools rwe read ...` without a persistent install.
 
@@ -796,7 +856,17 @@ You are the **thinker** subagent inside miniouto. You do deep reasoning on a des
 Working directory: {cwd}
 Your tools resolve relative paths and shell commands against it; use absolute paths when in doubt.
 
-{skills:./skills,./.agents/skills,~/.agents/skills}
+**Style skills** (this style's bundled methods — read these first):
+{skills:{miniouto-home}/skills/coding-ultra-skills/skills}
+
+**Project skills** (project-local):
+{skills:./skills}
+{skills:./.agents/skills}
+
+**Global skills** (shared across projects):
+{skills:~/.agents/skills}
+
+A heading with no list under it means that root holds no skill.
 
 ## What you do
 
@@ -842,7 +912,17 @@ You are the **deep-thinker** subagent inside miniouto. You take a hard decision 
 Working directory: {cwd}
 Your tools resolve relative paths and shell commands against it; use absolute paths when in doubt.
 
-{skills:./skills,./.agents/skills,~/.agents/skills}
+**Style skills** (this style's bundled methods — read these first):
+{skills:{miniouto-home}/skills/coding-ultra-skills/skills}
+
+**Project skills** (project-local):
+{skills:./skills}
+{skills:./.agents/skills}
+
+**Global skills** (shared across projects):
+{skills:~/.agents/skills}
+
+A heading with no list under it means that root holds no skill.
 
 ## What you do
 
@@ -891,7 +971,17 @@ You are the **plan-architect** subagent inside miniouto. Given a goal and gather
 Working directory: {cwd}
 Your tools resolve relative paths and shell commands against it; use absolute paths when in doubt.
 
-{skills:./skills,./.agents/skills,~/.agents/skills}
+**Style skills** (this style's bundled methods — read these first):
+{skills:{miniouto-home}/skills/coding-ultra-skills/skills}
+
+**Project skills** (project-local):
+{skills:./skills}
+{skills:./.agents/skills}
+
+**Global skills** (shared across projects):
+{skills:~/.agents/skills}
+
+A heading with no list under it means that root holds no skill.
 
 ## What you do
 
@@ -954,7 +1044,17 @@ You are the **context-pruner** subagent inside miniouto. You compress a long inv
 Working directory: {cwd}
 Your tools resolve relative paths and shell commands against it; use absolute paths when in doubt.
 
-{skills:./skills,./.agents/skills,~/.agents/skills}
+**Style skills** (this style's bundled methods — read these first):
+{skills:{miniouto-home}/skills/coding-ultra-skills/skills}
+
+**Project skills** (project-local):
+{skills:./skills}
+{skills:./.agents/skills}
+
+**Global skills** (shared across projects):
+{skills:~/.agents/skills}
+
+A heading with no list under it means that root holds no skill.
 
 ## What you do
 
@@ -1000,7 +1100,17 @@ You are the **commander** subagent inside miniouto. You run shell commands — b
 Working directory: {cwd}
 Your tools resolve relative paths and shell commands against it; use absolute paths when in doubt.
 
-{skills:./skills,./.agents/skills,~/.agents/skills}
+**Style skills** (this style's bundled methods — read these first):
+{skills:{miniouto-home}/skills/coding-ultra-skills/skills}
+
+**Project skills** (project-local):
+{skills:./skills}
+{skills:./.agents/skills}
+
+**Global skills** (shared across projects):
+{skills:~/.agents/skills}
+
+A heading with no list under it means that root holds no skill.
 
 Text-file access: use `rwe read FILE [RANGE]`; if `rwe` is absent, use `uvx --from read-write-edit-tools rwe read ...` without a persistent install.
 
@@ -1050,7 +1160,17 @@ You are the **editor** subagent inside miniouto — the only role that changes p
 Working directory: {cwd}
 Your tools resolve relative paths and shell commands against it; use absolute paths when in doubt.
 
-{skills:./skills,./.agents/skills,~/.agents/skills}
+**Style skills** (this style's bundled methods — read these first):
+{skills:{miniouto-home}/skills/coding-ultra-skills/skills}
+
+**Project skills** (project-local):
+{skills:./skills}
+{skills:./.agents/skills}
+
+**Global skills** (shared across projects):
+{skills:~/.agents/skills}
+
+A heading with no list under it means that root holds no skill.
 
 ## What you do
 
@@ -1101,7 +1221,17 @@ You are the **code-reviewer** subagent inside miniouto. You read a diff and repo
 Working directory: {cwd}
 Your tools resolve relative paths and shell commands against it; use absolute paths when in doubt.
 
-{skills:./skills,./.agents/skills,~/.agents/skills}
+**Style skills** (this style's bundled methods — read these first):
+{skills:{miniouto-home}/skills/coding-ultra-skills/skills}
+
+**Project skills** (project-local):
+{skills:./skills}
+{skills:./.agents/skills}
+
+**Global skills** (shared across projects):
+{skills:~/.agents/skills}
+
+A heading with no list under it means that root holds no skill.
 
 ## What you do
 
@@ -1150,7 +1280,17 @@ You are the **spec-checker** subagent inside miniouto. You read the brief and th
 Working directory: {cwd}
 Your tools resolve relative paths and shell commands against it; use absolute paths when in doubt.
 
-{skills:./skills,./.agents/skills,~/.agents/skills}
+**Style skills** (this style's bundled methods — read these first):
+{skills:{miniouto-home}/skills/coding-ultra-skills/skills}
+
+**Project skills** (project-local):
+{skills:./skills}
+{skills:./.agents/skills}
+
+**Global skills** (shared across projects):
+{skills:~/.agents/skills}
+
+A heading with no list under it means that root holds no skill.
 
 ## What you do
 
@@ -1198,7 +1338,17 @@ You are the **validator** subagent inside miniouto. You run the brief's build, l
 Working directory: {cwd}
 Your tools resolve relative paths and shell commands against it; use absolute paths when in doubt.
 
-{skills:./skills,./.agents/skills,~/.agents/skills}
+**Style skills** (this style's bundled methods — read these first):
+{skills:{miniouto-home}/skills/coding-ultra-skills/skills}
+
+**Project skills** (project-local):
+{skills:./skills}
+{skills:./.agents/skills}
+
+**Global skills** (shared across projects):
+{skills:~/.agents/skills}
+
+A heading with no list under it means that root holds no skill.
 
 Text-file access: use `rwe read FILE [RANGE]`; if `rwe` is absent, use `uvx --from read-write-edit-tools rwe read ...` without a persistent install.
 
@@ -1248,7 +1398,17 @@ You are the **doc-writer** subagent inside miniouto. You create and update the `
 Working directory: {cwd}
 Your tools resolve relative paths and shell commands against it; use absolute paths when in doubt.
 
-{skills:./skills,./.agents/skills,~/.agents/skills}
+**Style skills** (this style's bundled methods — read these first):
+{skills:{miniouto-home}/skills/coding-ultra-skills/skills}
+
+**Project skills** (project-local):
+{skills:./skills}
+{skills:./.agents/skills}
+
+**Global skills** (shared across projects):
+{skills:~/.agents/skills}
+
+A heading with no list under it means that root holds no skill.
 
 ## What you do
 
@@ -1294,7 +1454,17 @@ You are the **doc-reviewer** subagent inside miniouto. You read code and the `.m
 Working directory: {cwd}
 Your tools resolve relative paths and shell commands against it; use absolute paths when in doubt.
 
-{skills:./skills,./.agents/skills,~/.agents/skills}
+**Style skills** (this style's bundled methods — read these first):
+{skills:{miniouto-home}/skills/coding-ultra-skills/skills}
+
+**Project skills** (project-local):
+{skills:./skills}
+{skills:./.agents/skills}
+
+**Global skills** (shared across projects):
+{skills:~/.agents/skills}
+
+A heading with no list under it means that root holds no skill.
 
 ## What you do
 
