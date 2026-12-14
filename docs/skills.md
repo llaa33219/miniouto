@@ -26,12 +26,12 @@ src/miniouto/default_style/skills/<style>/<skill>/SKILL.md   # source — packag
 ~/.miniouto/skills/                                          # seed target — UNDER ~/.miniouto/
 ├── default-skills/skills/<skill>/SKILL.md                   # 2 skills
 ├── coding-skills/skills/<skill>/SKILL.md                    # 1
-├── coding-work-skills/skills/<skill>/SKILL.md               # 18
-├── coding-pro-skills/skills/<skill>/SKILL.md                # 16
+├── coding-work-skills/skills/<skill>/SKILL.md               # 19
+├── coding-pro-skills/skills/<skill>/SKILL.md                # 17
 └── coding-ultra-skills/skills/<skill>/SKILL.md              # 28
 ```
 
-65 skills in total. They are **not part of the two default roots** (`miniouto skill list` does not show them), and nothing adds them to a catalog implicitly: a `{skills…}` token lists exactly the directories it names (`core/runtime.py:_resolve_skill_roots(arg)` takes no style), so a body reaches a bundle only by naming its root. A bundled style does that in its **Style skills** paragraph through the `{miniouto-home}` token, and places one single-root token per paragraph for the rest:
+67 skills in total. They are **not part of the two default roots** (`miniouto skill list` does not show them), and nothing adds them to a catalog implicitly: a `{skills…}` token lists exactly the directories it names (`core/runtime.py:_resolve_skill_roots(arg)` takes no style), so a body reaches a bundle only by naming its root. A bundled style does that in its **Style skills** paragraph through the `{miniouto-home}` token, and places one single-root token per paragraph for the rest:
 
 ```
 Style skills (this style's bundled methods):

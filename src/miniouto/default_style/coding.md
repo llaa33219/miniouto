@@ -5,7 +5,6 @@ Style skills (this style's bundled methods — read these first):
 {skills:{miniouto-home}/skills/coding-skills/skills}
 
 Project skills (project-local):
-{skills:./skills}
 {skills:./.agents/skills}
 
 Global skills (shared across projects):
@@ -40,7 +39,6 @@ Style skills (this style's bundled methods — read these first):
 {skills:{miniouto-home}/skills/coding-skills/skills}
 
 Project skills (project-local):
-{skills:./skills}
 {skills:./.agents/skills}
 
 Global skills (shared across projects):

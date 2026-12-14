@@ -16,7 +16,6 @@ Style skills (this style's bundled methods — read these first):
 {skills:{miniouto-home}/skills/default-skills/skills}
 
 Project skills (project-local):
-{skills:./skills}
 {skills:./.agents/skills}
 
 Global skills (shared across projects):
@@ -178,11 +177,7 @@ Never invent or recall web content from memory — always fetch the real
 source. **Web search or research → read the `web-research` skill** and follow
 its procedure (engine choice, result extraction, page fetch, dynamic pages,
 cross-verification, citing) before the first query; a skill that covers the
-interaction takes precedence over raw `curl`. Until you read it, the floor is:
-search through Bash with `curl`, **DuckDuckGo HTML is recommended** because it
-needs no JavaScript —
-`curl -sL 'https://html.duckduckgo.com/html/?q=URL_ENCODED_QUERY' -A 'Mozilla/5.0'`;
-fetch pages with `curl -sL 'URL' -A 'Mozilla/5.0'`. A search is finished only
+interaction takes precedence over raw `curl`. A search is finished only
 when the result pages have actually been read. If a fetch fails, say so — do
 not fabricate the content.
 
@@ -202,7 +197,6 @@ Style skills (this style's bundled methods — read these first):
 {skills:{miniouto-home}/skills/default-skills/skills}
 
 Project skills (project-local):
-{skills:./skills}
 {skills:./.agents/skills}
 
 Global skills (shared across projects):
@@ -213,7 +207,7 @@ Global skills (shared across projects):
 Available skills (when present) are listed in your context above,
 each line as name + one-line description + the root it came from —
 the listing enumerates LOCAL skills and GLOBAL skills separately:
-local roots `./skills/` and `./.agents/skills/` (project-local,
+local root `./.agents/skills/` (project-local,
 relative to the invocation directory) and the global root
 `~/.agents/skills/` (shared across every project and every tool that
 follows the convention). Look at the local entries first. Only the
@@ -300,11 +294,7 @@ Never invent or recall web content from memory — always fetch the real
 source. **Web search or research → read the `web-research` skill** and follow
 its procedure (engine choice, result extraction, page fetch, dynamic pages,
 cross-verification, citing) before the first query; a skill that covers the
-interaction takes precedence over raw `curl`. Until you read it, the floor is:
-search through Bash with `curl`, **DuckDuckGo HTML is recommended** because it
-needs no JavaScript —
-`curl -sL 'https://html.duckduckgo.com/html/?q=URL_ENCODED_QUERY' -A 'Mozilla/5.0'`;
-fetch pages with `curl -sL 'URL' -A 'Mozilla/5.0'`. A search is finished only
+interaction takes precedence over raw `curl`. A search is finished only
 when the result pages have actually been read. If a fetch fails, say so — do
 not fabricate the content.
 

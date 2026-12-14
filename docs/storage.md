@@ -22,8 +22,8 @@ All paths are rooted at `~/.miniouto/` and can be overridden via the `MINIOUTO_H
 ├── skills/                        # BUNDLED per-style skills, seeded + force-refreshed by ensure_dirs() (65 skills)
 │   ├── default-skills/skills/<skill>/SKILL.md       # from src/miniouto/default_style/skills/default/ (2 skills)
 │   ├── coding-skills/skills/<skill>/SKILL.md        # 1
-│   ├── coding-work-skills/skills/<skill>/SKILL.md   # 18
-│   ├── coding-pro-skills/skills/<skill>/SKILL.md    # 16
+│   ├── coding-work-skills/skills/<skill>/SKILL.md   # 19
+│   ├── coding-pro-skills/skills/<skill>/SKILL.md    # 17
 │   └── coding-ultra-skills/skills/<skill>/SKILL.md  # 28
 ├── sessions/
 │   └── <name>.json               # conversation history per session

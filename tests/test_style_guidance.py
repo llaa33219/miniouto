@@ -23,11 +23,13 @@ def _body(name: str, role: str | None = None) -> str:
 
 
 @pytest.mark.parametrize("style", UPDATED_STYLES)
-def test_non_coding_orchestrators_recommend_curl_duckduckgo_html(style: str) -> None:
+def test_non_coding_orchestrators_point_web_search_at_the_skill(style: str) -> None:
     body = _body(style)
 
-    assert DDG_SEARCH in body
-    assert "DuckDuckGo HTML" in body
+    # The body names the skill and the read trigger; the curl recipe itself
+    # lives in the skill, not the body (minimalism: body = principle + trigger).
+    assert "web-research" in body
+    assert "read the `web-research` skill" in body or "read the `web-research` SKILL.md" in body
     assert "skill" in body  # existing skill precedence must survive
 
 
@@ -49,15 +51,15 @@ def test_default_nested_agent_also_yields_instead_of_polling() -> None:
     assert "independent work" in body
     assert "end your turn" in body
     assert "Never poll" in body
-    assert DDG_SEARCH in body
+    assert "web-research" in body
 
 
 @pytest.mark.parametrize(
     ("style", "role"),
     [("coding-work", "researcher"), ("coding-ultra", "researcher-web")],
 )
-def test_web_researchers_have_the_actual_curl_recipe(style: str, role: str) -> None:
-    assert DDG_SEARCH in _body(style, role)
+def test_web_researchers_point_at_the_web_research_skill(style: str, role: str) -> None:
+    assert "web-research" in _body(style, role)
 
 
 def test_coding_style_is_explicitly_not_part_of_the_web_or_waiting_update() -> None:
@@ -362,7 +364,7 @@ EMBEDDED_TOKEN = "{file:AGENTS.md}"
 # first, then the project-local roots, then the global root — the assertion
 # checks that ORDER of the single-root tokens in the body.
 STYLE_TOKEN = "{skills:{miniouto-home}/skills/coding-skills/skills}"
-PROJECT_TOKEN = "{skills:./skills}"
+PROJECT_TOKEN = "{skills:./.agents/skills}"
 GLOBAL_TOKEN = "{skills:~/.agents/skills}"
 
 
@@ -404,7 +406,6 @@ def test_minimal_coding_points_skill_roots_at_the_project_first() -> None:
 
 ULTRA_SINGLE_ROOT_TOKENS = (
     "{skills:{miniouto-home}/skills/coding-ultra-skills/skills}",
-    "{skills:./skills}",
     "{skills:./.agents/skills}",
     "{skills:~/.agents/skills}",
 )
@@ -425,11 +426,10 @@ def test_coding_ultra_bodies_split_skills_into_three_heading_paragraphs() -> Non
         assert "{skills}" not in body, name  # the bare token would list BOTH default roots at once
         positions = [body.index(h) for h in ULTRA_SKILL_HEADINGS]
         tokens = [body.index(t) for t in ULTRA_SINGLE_ROOT_TOKENS]
-        # Style heading < its token < Project heading < its two tokens < Global heading < its token
-        assert positions[0] < tokens[0] < positions[1] < tokens[1] < tokens[2] < positions[2] < tokens[3], name
-        # Each heading line is followed at once by ITS first token (Project then adds its second)
-        first_tokens = ULTRA_SINGLE_ROOT_TOKENS[:2] + ULTRA_SINGLE_ROOT_TOKENS[3:]
-        for heading, token in zip(ULTRA_SKILL_HEADINGS, first_tokens, strict=True):
+        # Style heading < its token < Project heading < its token < Global heading < its token
+        assert positions[0] < tokens[0] < positions[1] < tokens[1] < positions[2] < tokens[2], name
+        # Each heading line is followed at once by ITS token
+        for heading, token in zip(ULTRA_SKILL_HEADINGS, ULTRA_SINGLE_ROOT_TOKENS, strict=True):
             between = body.split(heading, 1)[1].split(token, 1)[0]
             assert between.count("\n") == 1, (name, heading)
 

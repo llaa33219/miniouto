@@ -219,7 +219,7 @@ description: Read this when you actually delegate — …  # ONE line; states WH
 # Body — the procedure, in as much detail as the task needs
 ```
 
-Only `name` and `description` are used. The catalog renders exactly those two (`- <name>: <description>`), which is why the description is written as a trigger ("Read this before…", "Read at the start of every editor run…") rather than a summary of contents. All 65 bundled skills conform: `name` equals the directory name and the description is a single line.
+Only `name` and `description` are used. The catalog renders exactly those two (`- <name>: <description>`), which is why the description is written as a trigger ("Read this before…", "Read at the start of every editor run…") rather than a summary of contents. All 67 bundled skills conform: `name` equals the directory name and the description is a single line.
 
 ### `default.md` — minimal fallback
 
@@ -289,7 +289,7 @@ The prompt is an ordered stack; each section answers one question:
 - **Subagent roster (top-level tags)**: file-picker / thinker / editor / reviewer / validator — each a named tag in the file, loaded as that subagent's own system prompt.
 - **Web search and fetching**: `curl` with DuckDuckGo HTML is recommended;
   a matching web-access skill still takes precedence.
-- **Bundled skills (16)** — `web-research`, `computer-gui`, `delegation-mechanics`, `verification`, `design-analysis` (thinker), plus one per remaining role: `file-discovery` (file-picker), `implementation-craft` (editor), `code-review` (reviewer), `test-verification` (validator). Outo triggers sit at the end of the Web search and Computer sections, the Delegation section and the Verification section; each role body opens with "At the start of the task, read the `<skill>` SKILL.md and follow it". The roster table and the brief template live in `delegation-mechanics` (see [Bundled per-style skills](#bundled-per-style-skills)).
+- **Bundled skills (17)** — `web-research`, `computer-gui`, `delegation-mechanics`, `verification`, `design-analysis` (thinker), plus one per remaining role: `file-discovery` (file-picker), `implementation-craft` (editor), `code-review` (reviewer), `test-verification` (validator). Outo triggers sit at the end of the Web search and Computer sections, the Delegation section and the Verification section; each role body opens with "At the start of the task, read the `<skill>` SKILL.md and follow it". The roster table and the brief template live in `delegation-mechanics` (see [Bundled per-style skills](#bundled-per-style-skills)).
 
 ### `coding-work.md`: pragmatic senior engineer orchestrator
 
@@ -335,7 +335,7 @@ The prompt is an ordered stack; each section answers one question:
 - **Subagent roster (top-level tags)**: file-picker / code-searcher / directory-lister / researcher / thinker / editor / reviewer / validator — each a named tag in the file. Role-specific behavior is encoded in each tag's body: a file-picker does not edit; an editor does not review its own work; a validator does not change code to make a check pass.
 - **Web search and fetching**: `curl` with DuckDuckGo HTML is recommended;
   the researcher role carries the same executable search recipe.
-- **Bundled skills (18)** — `web-research`, `computer-gui`, `delegation-mechanics`, `verification`, plus one per role: `file-discovery` (file-picker), `code-search` (code-searcher), `repo-mapping` (directory-lister), `design-analysis` (thinker), `implementation-craft` (editor), `code-review` (reviewer), `test-verification` (validator). The researcher role has no skill of its own and is triggered to `web-research`. Outo triggers sit at the end of the Web search, Computer, Delegation and Verification sections; each role body opens with "Start of every run: read the `<skill>` skill". The roster table and the 6-section brief template live in `delegation-mechanics`; the Background-runs decision table stays in the body (see [Bundled per-style skills](#bundled-per-style-skills)).
+- **Bundled skills (19)** — `web-research`, `computer-gui`, `delegation-mechanics`, `verification`, plus one per role: `file-discovery` (file-picker), `code-search` (code-searcher), `repo-mapping` (directory-lister), `design-analysis` (thinker), `implementation-craft` (editor), `code-review` (reviewer), `test-verification` (validator). The researcher role has no skill of its own and is triggered to `web-research`. Outo triggers sit at the end of the Web search, Computer, Delegation and Verification sections; each role body opens with "Start of every run: read the `<skill>` skill". The roster table and the 6-section brief template live in `delegation-mechanics`; the Background-runs decision table stays in the body (see [Bundled per-style skills](#bundled-per-style-skills)).
 
 ### `coding-ultra.md`: MAX-mode execution orchestrator
 

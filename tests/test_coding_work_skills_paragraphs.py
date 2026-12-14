@@ -32,7 +32,6 @@ PARAGRAPHS = (
         "**Style skills — this style's bundle",
         "{skills:{miniouto-home}/skills/coding-work-skills/skills}",
     ),
-    ("**Project skills — `./skills/`", "{skills:./skills}"),
     ("**Project skills — `./.agents/skills/`", "{skills:./.agents/skills}"),
     ("**Global skills — `~/.agents/skills/`", "{skills:~/.agents/skills}"),
 )
@@ -78,7 +77,7 @@ def _without_agents_embed(expanded: str) -> str:
     return expanded[: expanded.index(start)] + expanded[expanded.index(end) :]
 
 
-def test_the_outo_body_and_every_role_carry_the_same_four_paragraphs() -> None:
+def test_the_outo_body_and_every_role_carry_the_same_paragraphs() -> None:
     bodies = _bodies()
 
     assert [name for name, _ in bodies] == ["outo", *ROLES]

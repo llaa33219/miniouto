@@ -1,11 +1,13 @@
 ---
 name: plan-authoring
-description: Read at the start of every plan-architect run, and whenever you turn a goal plus gathered context into an implementation plan for .miniouto/plans/<name>.md. Covers reading the code the plan touches, confirming the real verification commands, ordering steps smallest-first, naming parallel slices with non-overlapping ownership, flagging risky steps, checking the plan against the coverage dimensions, and the plan's quality bar.
+description: Read whenever you write or maintain a plan — at the start of every plan-architect run, and whenever you turn a goal plus gathered context into an implementation plan for .miniouto/plans/<name>.md, or keep one current during a task. Covers the plan file format (goal, scope in / out, constraints, target files, ordered steps, decisions, verification commands, definition of done, blocked-stop condition), the working set and its checkpoint files, the plan lifecycle, reading the code the plan touches, confirming the real verification commands, ordering steps smallest-first, naming parallel slices with non-overlapping ownership, flagging risky steps, checking the plan against the coverage dimensions, and the plan's quality bar.
 ---
 
 # Plan authoring
 
-Working method for turning a goal plus gathered context into an ordered, verifiable plan — the steps, the files each step touches, the decision behind each step, and the command that proves it. The plan is what the parent briefs editors from and what a resumed session reads first. A step that is not independently checkable cannot be delegated; a verification command that is invented cannot be run.
+Working method for turning a goal plus gathered context into an ordered, verifiable plan — the steps, the files each step touches, the decision behind each step, and the command that proves it — and for keeping that plan true while the task runs. The plan is what the parent briefs editors from and what a resumed session reads first. A step that is not independently checkable cannot be delegated; a verification command that is invented cannot be run.
+
+Any non-trivial task keeps a plan at `./.miniouto/plans/<kebab-case-name>.md` (e.g. `add-rate-limiting.md`). `./.miniouto/` is project-local; create it on first use with `mkdir -p ./.miniouto/plans`.
 
 ## 1. Read the brief for goal, constraints, and "done"
 
@@ -101,7 +103,60 @@ A plan is ready when:
 
 Write the plan file itself (`./.miniouto/plans/<kebab-case-name>.md`) **only when the brief asks for it** — `rwe write` for a new plan (create `./.miniouto/plans/` with `mkdir -p` first if needed), `rwe edit` after a fresh `rwe read` for an existing one. Otherwise return the plan as your report and let the parent write it.
 
-## 9. Procedure
+## 9. The plan file, the working set, and its lifecycle
+
+### 9.1 What the plan carries
+
+The plan carries **goal**, **scope (in / out)**, **constraints**, **target files**, **ordered steps**, **decisions**, **verification commands**, **definition of done**, **blocked-stop condition**, **checkpoint schedule**. Check steps off as you finish them, log decisions as you make them, revise when reality diverges.
+
+### 9.2 The working set
+
+Keep a compact working set inside the plan so the state is auditable without the transcript:
+
+```
+## Working set
+- [x] M1 read auth middleware
+- [ ] M2 add rate-limit table   ← in progress
+- [ ] M3 wire middleware
+```
+
+For long or multi-milestone work, add:
+
+- `./.miniouto/plans/<name>/CHECKPOINTS.md` — chronological milestones, what was verified at each, open questions.
+- `./.miniouto/plans/<name>/DECISIONS.md` — discrete decisions: what was chosen, what was rejected, why.
+- `./.miniouto/plans/<name>/BOULDER.json` — machine-shaped resume state:
+
+```json
+{
+  "task": "<one-line goal>",
+  "started_at": "<ISO timestamp>",
+  "milestones": [
+    { "id": "M1", "name": "<milestone>", "status": "done|in_progress|blocked", "verified_by": "<command>", "verified_at": "<ISO>", "notes": "<short>" }
+  ],
+  "current_focus": "<what is being worked on right now>",
+  "blockers": [],
+  "next_action": "<the next concrete step>"
+}
+```
+
+Update the boulder file after every milestone transition, so an interrupted session resumes exactly where it stopped. A milestone is `done` only when its verification command was **observed** to pass; claimed-but-unverified is `in_progress`. `blockers` carries unresolved items — decided-and-logged soft blocks do not go there. This file is for the agent and may be terse and machine-shaped; the user-facing status is prose.
+
+### 9.3 Lifecycle
+
+Write the plan before implementation. Keep it current: check steps off, log decisions, revise when reality diverges, and update the boulder file after every milestone transition. When the task is **blocked**, stop and keep the plan as it stands — it is what the next run resumes from. After the task is **verified**, surface the final status; the user decides on the merge. Do not delete the plan until after the merge or an explicit instruction to drop it.
+
+### 9.4 Checklist
+
+Before you call a plan written, updated, or finished, confirm — the parent that owns the plan file against all of it, a `plan-architect` against the content items of the plan it reports:
+
+- The plan carries every field in §9.1.
+- Steps are checked off as finished, and decisions are logged as made — not reconstructed afterwards.
+- It was revised wherever reality diverged from it; a plan that no longer matches the work is not current.
+- For long or multi-milestone work, `CHECKPOINTS.md`, `DECISIONS.md`, and `BOULDER.json` exist and `BOULDER.json` reflects the latest milestone transition.
+- Every `done` milestone was observed passing its `verified_by` command; claimed-but-unverified milestones still read `in_progress`.
+- A blocked task leaves the plan in place; a verified task leaves it in place until the merge or an explicit instruction to drop it.
+
+## 10. Procedure
 
 1. Read the brief; identify the goal, the constraints, and what "done" means.
 2. Scan the skills listing; if the brief names one or one clearly matches, `rwe read` its `SKILL.md` and follow it.
@@ -111,10 +166,10 @@ Write the plan file itself (`./.miniouto/plans/<kebab-case-name>.md`) **only whe
 6. Check the plan against the coverage dimensions (§7).
 7. Produce the plan — and write the file only if the brief asks.
 
-## 10. Report
+## 11. Report
 
 The report is the **Output format** of the `plan-architect` body in your system prompt — that template is the contract the parent reads, and it is not repeated here. The report is the plan itself: goal, scope, constraints, verification, definition of done, then the numbered steps each with its files, decision, and verify command, then the slices, the risks, and the open questions. A plan that does not meet the quality bar in §8 is not ready to report.
 
-## 11. Rules
+## 12. Rules
 
 The rules that bind this role — read-only or write scope, what you never run, no fabrication, stay in scope, surface errors verbatim, match the brief's language — are the **What you do** and **Hard rules** sections of the `plan-architect` body in your system prompt, and they are not repeated here. This skill adds procedure only; where the two differ, the body wins.
