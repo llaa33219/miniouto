@@ -10,18 +10,15 @@ separate processes), so it lives in a small marker file: one JSON document per
 owned session under `<ROOT>/owners/`, written by the process that owns the
 session and removed by the same process when it lets go.
 
-Liveness is read from the marker, never trusted blindly. Two fields make a
+Liveness is read from the marker, never trusted blindly. Three fields make a
 marker a claim rather than a guess:
 
-- `pid` — the owning process. A dead pid means no owner, however recent the
-  marker looks (`spawn_state.is_pid_alive`, the same probe the detached-run
-  markers use).
-- `boot` — a random id minted ONCE per process. A pid alone is not a handle:
-  the OS recycles pids, and a marker left behind by a crashed owner would
-  come back as a false "alive" the moment some unrelated process is handed
-  that number — worst case this very interpreter, re-run as a new process with
-  the old pid. `boot` is what lets a process recognise its OWN stale marker
-  (same pid, other boot) and read it as unowned.
+- `pid` + `start_time` — the owning process and its Linux `/proc` start
+  time (`spawn_state.process_matches`). A dead pid, or a live pid whose
+  start time differs (the OS recycled it to another process), means no owner.
+- `boot` — a random id minted ONCE per process. `start_time` catches pid
+  reuse across processes; `boot` lets a process recognise its OWN stale
+  marker (same pid, other boot) even on a host without procfs.
 
 `claim` is deliberately not a lock. Two processes may both believe they own a
 session; the inbox tolerates it (one consumer unlinks first, the other simply
@@ -72,6 +69,7 @@ class Owner:
     boot: str
     kind: str
     started: str
+    start_time: int | None = None
 
 
 def marker_path(session: str) -> Path:
@@ -102,6 +100,7 @@ def claim(session: str, kind: str) -> bool:
             boot=_BOOT,
             kind=kind,
             started=datetime.now().isoformat(timespec="seconds"),
+            start_time=spawn_state.process_start_time(os.getpid()),
         )
     )
     return True
@@ -145,12 +144,16 @@ def read_owner(session: str) -> Owner | None:
         pid = payload["pid"]
         if isinstance(pid, bool) or not isinstance(pid, int):
             return None
+        raw_start = payload.get("start_time")
         return Owner(
             session=session,
             pid=pid,
             boot=str(payload.get("boot") or ""),
             kind=str(payload.get("kind") or ""),
             started=str(payload.get("started") or ""),
+            start_time=(
+                raw_start if isinstance(raw_start, int) and not isinstance(raw_start, bool) else None
+            ),
         )
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -159,21 +162,17 @@ def read_owner(session: str) -> Owner | None:
 def _is_live_elsewhere(owner: Owner | None) -> bool:
     """Does `owner` name a process that is alive and is not a stale self-marker?
 
-    The pid probe is the whole proof on offer, and it is blind in exactly one
-    direction that matters here: a marker left by an EARLIER process that had
-    THIS process's pid looks alive, because this process is alive. The boot
-    mismatch is the only thing that tells the two apart.
-
-    A pid recycled to some unrelated process remains the known false-positive
-    (the same one `spawn_state` documents): it costs a message that waits for a
-    wake nobody spawns, bounded by an operator running `chat --alarms -c`.
+    For another pid, `spawn_state.process_matches` checks both liveness and
+    the recorded `/proc` start time, so a pid recycled to an unrelated
+    process reads as unowned. For THIS pid, `boot` distinguishes our own
+    claim from a stale marker left by an earlier process with the same pid.
     """
 
     if owner is None:
         return False
     if owner.pid == os.getpid():
         return owner.boot == _BOOT
-    return spawn_state.is_pid_alive(owner.pid)
+    return spawn_state.process_matches(owner.pid, owner.start_time)
 
 
 def _write(owner: Owner) -> None:
@@ -191,6 +190,7 @@ def _write(owner: Owner) -> None:
                     "boot": owner.boot,
                     "kind": owner.kind,
                     "started": owner.started,
+                    "start_time": owner.start_time,
                 },
                 ensure_ascii=False,
             ),

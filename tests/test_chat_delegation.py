@@ -16,6 +16,7 @@ about a model call.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import uuid
 from dataclasses import dataclass
@@ -662,9 +663,10 @@ def test_bg_detaches_with_file_stdio_and_a_running_marker(
     assert marker.session == session
     assert marker.log == str(SPAWN_LOG_DIR / f"{job_id}.log")
     assert marker.started
-    # And it carries the detached child's pid, so a waiter can tell this run
-    # from one that crashed without ever writing a finished status
+    # And it carries the detached child's pid AND start time, so a waiter can
+    # tell this run from one that crashed or had its pid recycled
     assert marker.pid == 4242
+    assert marker.pid_start_time is None  # fake pid 4242 is not a real process
 
 
 def test_a_bg_ack_without_an_alarm_says_so(captured_popen: dict[str, Any]) -> None:
@@ -674,6 +676,41 @@ def test_a_bg_ack_without_an_alarm_says_so(captured_popen: dict[str, Any]) -> No
     # Then: the last line points at the status file instead of a session
     assert result.exit_code == 0
     assert result.output.splitlines()[-1] == "No alarm configured — check the status file."
+
+
+def test_the_bg_pre_popen_marker_names_the_launcher_until_the_pid_stamp(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given: a `--bg` detach observed at the Popen boundary — the marker already
+    # exists (marker FIRST, process second) but the child pid is not stamped yet
+    seen: dict[str, Any] = {}
+
+    def fake_popen(argv: list[str], **kwargs: Any) -> object:
+        job_id = argv[argv.index("--job-id") + 1]
+        seen["pre_popen"] = _marker(job_id)
+        seen["job_id"] = job_id
+        return SimpleNamespace(pid=4242)
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+
+    # When: the launcher detaches
+    result = _chat("brief", "--bg")
+    assert result.exit_code == 0
+
+    # Then: inside that window the marker names the LAUNCHER, with its start
+    # time — a launcher dying before Popen stops gating wakes as soon as it exits
+    pre = seen["pre_popen"]
+    assert pre is not None
+    assert pre.pid == os.getpid()
+    assert pre.pid_start_time == spawn_state.process_start_time(os.getpid())
+    assert spawn_state.marker_is_live(pre) is True
+
+    # And: after `_stamp_pid` the marker names the child instead (fake pid 4242
+    # is not a real process, so its start time is unknown)
+    post = _marker(seen["job_id"])
+    assert post is not None
+    assert post.pid == 4242
+    assert post.pid_start_time is None
 
 
 def test_bg_forwards_the_expanded_pm(captured_popen: dict[str, Any]) -> None:

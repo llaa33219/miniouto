@@ -460,6 +460,7 @@ def provider_edit_caps(
     if max_output_tokens is not None:
         args += ["--max-output-tokens", str(max_output_tokens)]
     code, out, err = run_sync(args)
+    invalidate_config_show()
     return code == 0, (err.strip() or out.strip())
 
 

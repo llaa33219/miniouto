@@ -27,6 +27,7 @@ import os
 import subprocess
 import sys
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -121,9 +122,8 @@ def _write_owner(session: str, *, pid: int, boot: str = "another-process-boot") 
     owner.claim(session, owner.TUI)
     path = owner.marker_path(session)
     payload = json.loads(path.read_text(encoding="utf-8"))
-    payload.update(pid=pid, boot=boot)
+    payload.update(pid=pid, boot=boot, start_time=spawn_state.process_start_time(pid))
     path.write_text(json.dumps(payload), encoding="utf-8")
-
 
 # The real `Popen`, captured at import time: the `spawned` fixture replaces
 # `subprocess.Popen` for every test, and `_dead_pid` needs the genuine one.
@@ -315,7 +315,7 @@ def test_a_concurrent_insert_sees_the_wake_before_the_process_exists(
     while the first writer was inside `Popen`, a second one found no marker,
     passed the gate, and spawned a second run for the same session — two
     drainers on one inbox (`core/inbox.py`: one consumer per session). The
-    marker is now written first, with `pid=None`, which reads as alive.
+    marker is now written first, carrying the writer's pid + start time.
     """
 
     # Given: a second writer arrives while the first is INSIDE `Popen`
@@ -344,15 +344,66 @@ def test_a_concurrent_insert_sees_the_wake_before_the_process_exists(
 
 def test_the_wake_marker_is_alive_before_the_child_has_a_pid() -> None:
     # The window between the marker's first write and `Popen` returning must
-    # still count as "in flight": `pid=None` is UNKNOWN, and unknown is alive
+    # still count as "in flight": a fresh `pid=None` legacy marker is in grace
     session = _queued(_session())
     job_id = wake.new_job_id()
     spawn_state.write_marker(
         spawn_state.SpawnMarker(
-            id=job_id, alarm_session=session, session=session, pid=None
+            id=job_id,
+            alarm_session=session,
+            session=session,
+            started=datetime.now(timezone.utc).isoformat(),
+            pid=None,
         )
     )
     assert wake.wake_in_flight(session) is True
+
+
+def test_a_wake_writer_dying_before_popen_stops_blocking_wakes(
+    spawned: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If the writer dies between the marker write and `Popen`, its wake is not live."""
+
+    session = _queued(_session())
+    spawned: list = []
+
+    def recording_popen(argv: list[str], **kwargs: Any) -> object:
+        spawned.append({"argv": argv})
+        return dead_writer_popen(argv, **kwargs)
+
+    def dead_writer_popen(argv: list[str], **kwargs: Any) -> object:
+        # The marker on disk must carry THIS writer's pid + start time, so
+        # once this process is gone the marker reads dead immediately.
+        marker = spawn_state.read_marker(
+            spawn_state.marker_path(argv[argv.index("--job-id") + 1])
+        )
+        assert marker is not None
+        assert marker.pid == os.getpid()
+        assert marker.pid_start_time == spawn_state.process_start_time(os.getpid())
+        # Simulate a legacy marker left by a writer that died long ago.
+        stale = replace(
+            marker,
+            pid=None,
+            pid_start_time=None,
+            started=(datetime.now(timezone.utc) - timedelta(seconds=121)).isoformat(),
+        )
+        spawn_state.write_marker(stale)
+        return SimpleNamespace(pid=_CHILD_PID)
+
+    monkeypatch.setattr(subprocess, "Popen", recording_popen)
+    job_id = wake.ensure_wake(session)
+    assert job_id is not None
+    # Simulate a legacy marker left by a writer that died long ago.
+    stale = replace(
+        spawn_state.read_marker(spawn_state.marker_path(job_id)),  # type: ignore[arg-type]
+        pid=None,
+        pid_start_time=None,
+        started=(datetime.now(timezone.utc) - timedelta(seconds=121)).isoformat(),
+    )
+    spawn_state.write_marker(stale)
+    assert wake.wake_in_flight(session) is False
+    assert wake.ensure_wake(session) is not None
+    assert len(spawned) == 2
 
 
 def test_a_failed_spawn_closes_the_marker_so_the_next_insert_is_not_blocked(
@@ -377,6 +428,45 @@ def test_a_failed_spawn_closes_the_marker_so_the_next_insert_is_not_blocked(
         for path in spawn_state.SPAWN_LOG_DIR.glob("wake-*.json")
     ]
     assert [m.status for m in leftovers if m] == ["error"]
+
+
+def test_a_wake_marker_with_a_recycled_pid_does_not_block_the_next_wake(
+    spawned: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given: a wake marker whose pid is alive but was reused by another process
+    session = _queued(_session())
+    first = wake.ensure_wake(session)
+    assert first is not None
+    real_reader = spawn_state.process_start_time
+    marker = spawn_state.read_marker(spawn_state.marker_path(first))
+    assert marker is not None and marker.pid_start_time is not None
+    monkeypatch.setattr(
+        spawn_state,
+        "process_start_time",
+        lambda pid: real_reader(pid) + 1 if pid == marker.pid else real_reader(pid),
+    )
+
+    # Then: neither `live_wakes` nor `wake_in_flight` reports it, and a new wake spawns
+    assert wake.live_wakes(session) == []
+    assert wake.wake_in_flight(session) is False
+    assert wake.ensure_wake(session) is not None
+
+
+def test_a_wake_marker_with_a_matching_start_time_stays_live() -> None:
+    # Given: a wake marker stamped with the real start time of this process
+    session = _queued(_session())
+    start = spawn_state.process_start_time(os.getpid())
+    spawn_state.write_marker(
+        spawn_state.SpawnMarker(
+            id=wake.new_job_id(),
+            alarm_session=session,
+            session=session,
+            pid=os.getpid(),
+            pid_start_time=start,
+        )
+    )
+    assert wake.wake_in_flight(session) is True
+    assert len(wake.live_wakes(session)) == 1
 
 
 def test_a_finished_wake_marker_does_not_block_the_next_wake(spawned: list) -> None:
@@ -557,6 +647,40 @@ def test_an_owner_marker_whose_pid_is_dead_does_not_suppress_the_wake(spawned: l
     assert result.exit_code == 0
     assert len(spawned) == 1
     assert owner.owner_alive(session) is False
+
+
+def test_an_owner_marker_with_a_recycled_live_pid_reads_as_unowned(
+    spawned: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given: an owner marker naming a LIVE pid, but a stale start time (pid reuse)
+    session = _session()
+    _write_owner(session, pid=os.getppid())
+    real_reader = spawn_state.process_start_time
+    real_start = real_reader(os.getppid())
+    assert real_start is not None
+    monkeypatch.setattr(
+        spawn_state,
+        "process_start_time",
+        lambda pid: real_start + 1 if pid == os.getppid() else real_reader(pid),
+    )
+    _queued(session)
+
+    # When: ownership and a wake are asked for
+    # Then: the recycled pid is NOT an owner, so a wake IS spawned
+    assert owner.owner_alive(session) is False
+    assert wake.ensure_wake(session) is not None
+    assert len(spawned) == 1
+
+
+def test_an_owner_marker_with_a_live_pid_and_unreadable_start_time_reads_alive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given: a live owner marker whose start time cannot be read on this host
+    session = _session()
+    _write_owner(session, pid=os.getppid())
+    monkeypatch.setattr(spawn_state, "process_start_time", lambda _pid: None)
+    assert owner.owner_alive(session) is True
+    assert wake.ensure_wake(session) is None
 
 
 def test_a_missing_owner_marker_is_no_owner(spawned: list) -> None:

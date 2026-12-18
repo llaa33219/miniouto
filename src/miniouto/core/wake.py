@@ -23,9 +23,11 @@ a message is inserted, and it does one of four things:
 
 The wake run is recorded the way every detached run is (`spawn_state`): a
 `spawn-logs/wake-<id>.json` marker, `running` while it works and finished by
-the run itself, with the child's pid as the liveness proof. That marker is what
-rule 3 reads — and it is written BEFORE the process is started, so two writers
-inserting at the same instant cannot both pass rule 3.
+the run itself, with the child's pid + start time as the liveness proof.
+That marker is what rule 3 reads — and it is written BEFORE the process
+is started, carrying the WRITER's own pid + start time so the pre-Popen
+window closes if the writer dies and two writers inserting at the same
+instant cannot both pass rule 3.
 
 `session` is the session the message was inserted INTO, which is not always
 the one woken: a summarized session redirects to the session continuing its
@@ -53,6 +55,7 @@ Two rules hold the whole thing together:
 from __future__ import annotations
 
 import contextlib
+import os
 import subprocess
 import sys
 import uuid
@@ -183,9 +186,11 @@ def _ensure_wake(session: str, *, depth: int) -> str | None:
     # marker written AFTER `Popen` leaves a window in which two writers that
     # insert at the same moment both pass the gate and each spawn a run, and
     # two runs then drain one inbox (the single-consumer rule
-    # `core/inbox.py` states). The first write carries `pid=None`, which
-    # `spawn_state.is_pid_alive` reads as alive, so the gate closes BEFORE
-    # any process exists.
+    # `core/inbox.py` states). The first write carries the WRITER's own pid +
+    # start time, so the gate closes BEFORE any process exists AND a writer
+    # dying in that window leaves a marker that stops reading alive as soon
+    # as the writer is gone (`_stamp_pid` swaps in the child's identity).
+    writer_pid = os.getpid()
     spawn_state.write_marker(
         spawn_state.SpawnMarker(
             id=job_id,
@@ -193,7 +198,8 @@ def _ensure_wake(session: str, *, depth: int) -> str | None:
             session=session,
             started=datetime.now().isoformat(timespec="seconds"),
             log=str(log_path),
-            pid=None,
+            pid=writer_pid,
+            pid_start_time=spawn_state.process_start_time(writer_pid),
         )
     )
     try:
@@ -223,19 +229,21 @@ def _ensure_wake(session: str, *, depth: int) -> str | None:
 
 
 def _stamp_pid(path: Path, pid: int) -> None:
-    """Attach the detached run's pid to the marker already on disk.
+    """Attach the detached run's pid + start time to the marker already on disk.
 
     The same second write as `cli/chat.py:_stamp_pid`, which this layer
     cannot import (`core` must not depend on `cli`): the marker exists
     before the child does, and the pid is only known once `Popen` returns.
-    One field is added and nothing else — a marker the child already
-    finished is left exactly as the child wrote it.
+    Both the pid and its start time are replaced together — a marker the
+    child already finished is left exactly as the child wrote it.
     """
 
     marker = spawn_state.read_marker(path)
-    if marker is None or marker.status != spawn_state.RUNNING or marker.pid is not None:
+    if marker is None or marker.status != spawn_state.RUNNING or marker.pid is None:
         return
-    spawn_state.write_marker(replace(marker, pid=pid))
+    spawn_state.write_marker(
+        replace(marker, pid=pid, pid_start_time=spawn_state.process_start_time(pid))
+    )
 
 
 def _forward_queued(chain: list[str], final: str) -> None:
@@ -282,7 +290,7 @@ def wake_in_flight(session: str) -> bool:
 
 
 def live_wakes(session: str | None = None) -> list[spawn_state.SpawnMarker]:
-    """Every wake run going right now — marker `running`, pid alive.
+    """Every wake run going right now — marker `running`, process identity live.
 
     The list form of `wake_in_flight` (same liveness, same targeting), for a
     reader that must SHOW what is awake rather than only ask whether anything
@@ -291,10 +299,10 @@ def live_wakes(session: str | None = None) -> list[spawn_state.SpawnMarker]:
     is sortable by construction (`new_job_id`), so the head of the list is the
     run that has been awake the longest.
 
-    A finished marker, or one whose process died, is not listed: a crashed
-    wake run is not "awake", however recent its marker looks. A marker written
-    before its process existed (`pid=None`) IS listed — unknown reads as alive,
-    the rule every other liveness reader applies (`spawn_state.is_pid_alive`).
+    A finished marker, one whose process died, or one whose pid was
+    recycled to a different process is not listed: a crashed wake run is not
+    "awake", however recent its marker looks. A marker written before its
+    process existed (`pid=None`) IS listed within its pre-spawn grace.
     Read-only: nothing here writes a marker.
     """
 
@@ -319,7 +327,7 @@ def _wake_markers() -> list[spawn_state.SpawnMarker]:
 
 
 def _is_live_wake(marker: spawn_state.SpawnMarker) -> bool:
-    return marker.status == spawn_state.RUNNING and spawn_state.is_pid_alive(marker.pid)
+    return marker.status == spawn_state.RUNNING and spawn_state.marker_is_live(marker)
 
 
 def _targets(marker: spawn_state.SpawnMarker, session: str) -> bool:

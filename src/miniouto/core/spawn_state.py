@@ -14,28 +14,26 @@ A run is *pending* for a session while its marker says so:
 The waiter's rule is therefore just `pending_spawns(session)` — non-empty
 means "something may still write an alarm into this session's inbox".
 
-Liveness is a promise, not a proof. A process that is SIGKILLed (or crashes)
-never calls `finish_marker`, so its marker keeps saying `"running"` forever;
-but a marker written today also carries the detached process's `pid`, so the
-waiter no longer has to take the promise at face value — `pending_spawns`
-keeps only markers whose process is still there (`is_pid_alive`). A crashed
-run therefore stops being pending at once instead of burning the caller's
-whole wait bound, while a long run keeps its waiter for as long as it lives.
-
-Known limitation: a PID is not a handle. If the run dies and the OS recycles
-its PID to an unrelated process, that marker stays pending for as long as the
-unrelated process lives — harmless, because the wait is bounded in turns and
-(`cli/chat.py`) the wall bound is only a safety valve. Markers are otherwise
-write-once per transition: `write_marker` at each status change, and never a
-mutation from the reader side (`pending_spawns` is a pure filter).
+Liveness is checked by process identity, not bare pid liveness. A process
+that is SIGKILLed (or crashes) never calls `finish_marker`, so its marker
+keeps saying `"running"` on disk; `pending_spawns` keeps only markers whose
+pid is alive AND (when recorded) still has the same `/proc` start time
+(`process_matches`), so a recycled pid no longer passes as the dead run.
+A marker stranded before `Popen` (no pid and no start time) expires after
+`PRE_SPAWN_GRACE_SECONDS`. `pending_spawns` stays a pure filter; the status
+commands call `settle_dead_markers` to stamp dead `"running"` markers
+`error` with a finish time. Markers are otherwise write-once per
+transition: `write_marker` at each status change, never a mutation from
+the lister.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from ..storage.paths import SPAWN_LOG_DIR
@@ -44,6 +42,10 @@ RUNNING = "running"
 VALID_STATUSES = ("running", "done", "error", "stopped")
 
 _SUFFIX = ".json"
+
+# How long a marker written BEFORE `Popen` (pid=None, no start time) may
+# block a session when its writer died in that millisecond window.
+PRE_SPAWN_GRACE_SECONDS = 120
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,10 +66,13 @@ class SpawnMarker:
     status: str = RUNNING
     finished: str | None = None
     log: str | None = None
-    # The detached process's OS pid — what lets a waiter tell a live run from a
-    # crashed one. `None` means UNKNOWN (a marker written before this field
-    # existed), and unknown must read as alive: never drop a waiter silently.
+    # The detached process's OS pid. A marker stranded before `Popen` carries
+    # pid=None until its grace expires; a pid-only legacy marker falls back to
+    # bare liveness rather than dropping a waiter silently.
     pid: int | None = None
+    # Linux `/proc/<pid>/stat` field 22 (clock ticks since boot). Paired with
+    # pid so an OS-recycled pid cannot pass as the run that wrote the marker.
+    pid_start_time: int | None = None
 
     def to_payload(self) -> dict[str, object]:
         return {
@@ -82,6 +87,7 @@ class SpawnMarker:
             "finished": self.finished,
             "log": self.log,
             "pid": self.pid,
+            "pid_start_time": self.pid_start_time,
         }
 
 
@@ -139,11 +145,69 @@ def is_pid_alive(pid: int | None) -> bool:
     return True
 
 
-def pending_spawns(session: str) -> list[SpawnMarker]:
-    """Every marker of `session` still running AND still backed by a live process.
+def process_start_time(pid: int | None) -> int | None:
+    """Linux `/proc/<pid>/stat` field 22 (starttime in clock ticks since boot).
 
-    A pure filter: a marker whose process is gone is simply not pending, and
-    nothing on disk is touched. Unreadable files are skipped.
+    Parsed after the LAST `)` because `comm` (field 2) may itself contain
+    spaces and parentheses. Returns None on non-Linux, unreadable procfs, or
+    a dead pid — callers then fall back to the bare pid probe.
+    """
+
+    if pid is None or not Path("/proc").is_dir():
+        return None
+    try:
+        stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        fields = stat_text[stat_text.rindex(")") + 2 :].split()
+        return int(fields[19])  # field 22 overall = index 19 after pid + comm
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def process_matches(pid: int | None, start_time: int | None) -> bool:
+    """Is `pid` alive AND the same process instance that recorded `start_time`?
+
+    Without a recorded start time this is the legacy pid probe. A live pid
+    whose current start time is unreadable (e.g. a zombie or non-Linux host)
+    counts as alive: an unanswerable identity check must not drop a live run.
+    """
+
+    if not is_pid_alive(pid):
+        return False
+    if start_time is None or pid is None:
+        return True
+    current = process_start_time(pid)
+    return current is None or current == start_time
+
+
+def marker_is_live(marker: SpawnMarker, *, now: datetime | None = None) -> bool:
+    """Does `marker` still name a live process (or a pre-Popen marker in grace)?
+
+    A pre-Popen marker (pid=None, no start time) is alive only within
+    `PRE_SPAWN_GRACE_SECONDS` of `started`; a missing or unparseable timestamp
+    is treated as expired so a corrupt legacy file cannot block wakes forever.
+    """
+
+    if marker.pid is not None or marker.pid_start_time is not None:
+        return process_matches(marker.pid, marker.pid_start_time)
+    try:
+        started = datetime.fromisoformat(marker.started)
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=timezone.utc)
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        age = (current - started).total_seconds()
+    except ValueError:
+        return False
+    return 0 <= age < PRE_SPAWN_GRACE_SECONDS
+
+
+def pending_spawns(session: str) -> list[SpawnMarker]:
+    """Every marker of `session` still running AND still backed by its live process.
+
+    A pure filter: a marker whose process is gone or whose pid was recycled
+    is simply not pending, and nothing on disk is touched. Unreadable files
+    are skipped.
     """
 
     if not SPAWN_LOG_DIR.is_dir():
@@ -155,11 +219,29 @@ def pending_spawns(session: str) -> list[SpawnMarker]:
             marker is not None
             and marker.alarm_session == session
             and marker.status == RUNNING
-            and is_pid_alive(marker.pid)
+            and marker_is_live(marker)
         ):
             pending.append(marker)
     pending.sort(key=lambda m: m.id)
     return pending
+
+
+def settle_dead_markers() -> None:
+    """Best-effort, idempotent: stamp dead `running` markers `error` + `finished`.
+
+    Called from the read-only status commands so stale on-disk markers settle
+    to a terminal status; `pending_spawns` and `live_wakes` stay pure filters.
+    """
+
+    if not SPAWN_LOG_DIR.is_dir():
+        return
+    finished = datetime.now().isoformat()
+    for path in SPAWN_LOG_DIR.glob(f"*{_SUFFIX}"):
+        marker = read_marker(path)
+        if marker is None or marker.status != RUNNING or marker_is_live(marker):
+            continue
+        with contextlib.suppress(OSError):
+            write_marker(replace(marker, status="error", finished=finished))
 
 
 def read_marker(path: Path) -> SpawnMarker | None:
@@ -168,6 +250,7 @@ def read_marker(path: Path) -> SpawnMarker | None:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
         raw_pid = payload.get("pid")
+        raw_start = payload.get("pid_start_time")
         return SpawnMarker(
             id=str(payload["id"]),
             alarm_session=str(payload["alarm_session"]),
@@ -180,6 +263,9 @@ def read_marker(path: Path) -> SpawnMarker | None:
             finished=payload.get("finished"),
             log=payload.get("log"),
             pid=raw_pid if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) else None,
+            pid_start_time=(
+                raw_start if isinstance(raw_start, int) and not isinstance(raw_start, bool) else None
+            ),
         )
     except (OSError, ValueError, KeyError, TypeError):
         return None

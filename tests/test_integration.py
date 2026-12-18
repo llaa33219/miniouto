@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import time
 from collections.abc import Iterator
@@ -431,7 +432,12 @@ def test_a_run_finishing_after_the_turn_is_waited_for_by_no_one(
     # Given: outo delegated a brief to a detached run and moved on, so a
     # marker in this session still promises an alarm that has not arrived
     session = "e2e-between-turns"
-    marker = SpawnMarker(id="aaa111", alarm_session=session, started="2026-01-01T00:00:00")
+    marker = SpawnMarker(
+        id="aaa111",
+        alarm_session=session,
+        started="2026-01-01T00:00:00",
+        pid=os.getpid(),
+    )
     spawn_state.write_marker(marker)
     assert spawn_state.pending_spawns(session) == [marker]
 

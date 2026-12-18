@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
+import time
 from typing import Any
 
 import pytest
@@ -3714,11 +3715,13 @@ def test_esc_esc_settles_a_sigint_ignoring_child_within_bounds(
 
             await pilot.press("escape")
             await pilot.press("escape")
-            # Bounded: the ladder's group kill lands well inside this window.
-            for _ in range(300):
+            # Bounded in WALL time, not pump count: the child ignores SIGINT,
+            # so the ladder always waits out `_CHAT_EXIT_REAP_SECONDS` (10 s)
+            # before the group kill, plus teardown under load. Counting pumps
+            # expired after ~6.3 s of wall time when the suite ran in parallel.
+            deadline = time.monotonic() + 30.0
+            while app._busy and time.monotonic() < deadline:
                 await pilot.pause(0.02)
-                if not app._busy:
-                    break
             assert not app._busy, "the turn stayed busy after esc-esc"
             with contextlib.suppress(OSError, ProcessLookupError):
                 import os

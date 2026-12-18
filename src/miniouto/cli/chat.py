@@ -1075,9 +1075,10 @@ def chat_cmd(
         log_path = SPAWN_LOG_DIR / f"{resolved_id}.log"
         marker_path = spawn_state.marker_path(resolved_id)
         # Written before the child exists (an instantly-finishing run still has
-        # a marker to stamp), then completed with the child's pid. The first
-        # write carries no pid, which reads as "alive" — never a dropped waiter.
-        write_marker(_marker(run, log=str(log_path), pid=None))
+        # a marker to stamp), then completed with the child's pid + start time.
+        # The first write carries THIS process's identity, so a launcher dying
+        # before `Popen` stops gating wakes as soon as it exits.
+        write_marker(_marker(run, log=str(log_path)))
         _stamp_pid(marker_path, _detach(_bg_argv(run), log_path))
         # Every channel the run will ever use is named here: the process is
         # gone by the time its alarm arrives, so the launcher must be told
@@ -1104,11 +1105,12 @@ def _marker(
     """The liveness promise. A `--bg` child adopts its parent's bookkeeping.
 
     `pid` names the process the promise is about; it defaults to this one,
-    because a foreground run IS the run its marker describes. `pid=None` is
-    the separate "not known yet" value a marker carries between the two writes
-    of the detach path.
+    because a foreground run IS the run its marker describes (and the `--bg`
+    launcher briefly names itself before `_stamp_pid` hands the marker to
+    the detached child). `pid=None` is the separate "not known yet" value.
     """
 
+    resolved_pid = os.getpid() if pid is _THIS_PROCESS else pid
     fresh = SpawnMarker(
         id=run.job_id,
         alarm_session=run.alarm_session or "",
@@ -1118,35 +1120,47 @@ def _marker(
         style=run.style,
         return_path=str(run.path) if run.path is not None else None,
         log=log,
-        pid=os.getpid() if pid is _THIS_PROCESS else pid,  # type: ignore[arg-type]
+        pid=resolved_pid,  # type: ignore[arg-type]
+        pid_start_time=(
+            spawn_state.process_start_time(resolved_pid)  # type: ignore[arg-type]
+            if resolved_pid is not None
+            else None
+        ),
     )
+
     parent = spawn_state.read_marker(spawn_state.marker_path(run.job_id))
     if parent is None:
         return fresh
-    # The child's pid IS the one the parent stamped at detach, so the adopted
-    # value is kept; the pid here is only a fallback for a marker whose parent
-    # record predates the field.
+    # The child's pid + start time ARE the ones the parent stamped at detach,
+    # so both adopted values are kept; the local ones are only a fallback for
+    # a marker whose parent record predates the fields.
     return replace(
         fresh,
         started=parent.started or fresh.started,
         log=log or parent.log,
         pid=parent.pid if parent.pid is not None else fresh.pid,
+        pid_start_time=(
+            parent.pid_start_time if parent.pid is not None else fresh.pid_start_time
+        ),
     )
 
 
 def _stamp_pid(path: Path, pid: int) -> None:
-    """Attach a detached child's pid to the marker already on disk.
+    """Attach a detached child's pid + start time to the marker on disk.
 
     The marker must exist BEFORE the child starts (a run that finishes
     instantly still has a marker to stamp), but the pid is only known once
-    `Popen` returns. So this second write adds one field and nothing else —
-    it never resurrects a marker the child already finished.
+    `Popen` returns. So this second write replaces the launcher's pid and
+    start time with the child's and nothing else — it never resurrects a
+    marker the child already finished.
     """
 
     marker = spawn_state.read_marker(path)
-    if marker is None or marker.status != spawn_state.RUNNING or marker.pid is not None:
+    if marker is None or marker.status != spawn_state.RUNNING:
         return
-    write_marker(replace(marker, pid=pid))
+    write_marker(
+        replace(marker, pid=pid, pid_start_time=spawn_state.process_start_time(pid))
+    )
 
 
 def _chat_options(run: _Run) -> ChatOptions:

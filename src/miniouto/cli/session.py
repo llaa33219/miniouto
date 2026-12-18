@@ -17,9 +17,10 @@ A session with neither is ASLEEP: its inbox fills and nothing reads it until
 somebody inserts a message (which spawns a wake) or an operator runs the
 wakeup by hand. That is the state this command exists to make visible.
 
-Read-only. It writes no marker and creates nothing of its own: a session that does
-not exist reports `owner: null` with an empty queue rather than an error, because
-asking about a name is not a claim that the name is real.
+The status commands are the one place stale markers are settled: before
+reporting, they best-effort stamp dead `running` spawn markers `error` with
+a finish timestamp (`spawn_state.settle_dead_markers`). Live markers and
+the pure liveness filters (`pending_spawns` / `live_wakes`) are untouched.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ from typing import Annotated, Any
 
 import typer
 
-from ..core import inbox, owner, wake
+from ..core import inbox, owner, spawn_state, wake
 from ..core.spawn_state import SpawnMarker
 from ..storage import sessions as session_store
 from ..storage import settings as settings_store
@@ -117,6 +118,7 @@ def status_cmd(
     names a session (`""` is never stored — the default is `default`).
     """
 
+    spawn_state.settle_dead_markers()
     session = name or settings_store.load().session
     doc: dict[str, Any] = {
         "session": session,

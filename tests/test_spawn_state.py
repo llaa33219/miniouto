@@ -13,6 +13,8 @@ import json
 import os
 import subprocess
 import uuid
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -20,7 +22,6 @@ from miniouto.core import spawn_state
 from miniouto.core.spawn_state import SpawnMarker
 
 SESSION = "spawn-state-test"
-
 
 @pytest.fixture(autouse=True)
 def _clean_markers():
@@ -182,11 +183,12 @@ def test_the_pid_round_trips_through_the_payload() -> None:
 
 
 def test_a_payload_written_before_the_pid_existed_reads_back_unknown() -> None:
-    # Given: a marker file from a run whose format predates `pid`
-    marker = _marker()
+    # Given: a marker file from a run whose format predates `pid`, started just now
+    marker = replace(_marker(), started=datetime.now(timezone.utc).isoformat())
     path = spawn_state.write_marker(marker)
     payload = json.loads(path.read_text(encoding="utf-8"))
     payload.pop("pid")
+    payload.pop("pid_start_time")
     path.write_text(json.dumps(payload), encoding="utf-8")
 
     # When: it is read
@@ -195,10 +197,40 @@ def test_a_payload_written_before_the_pid_existed_reads_back_unknown() -> None:
     # Then: it parses with no pid — never a KeyError
     assert read_back is not None
     assert read_back.pid is None
+    assert read_back.pid_start_time is None
 
-    # And unknown reads as ALIVE: a legacy marker still holds its waiter
+    # And unknown reads as ALIVE within its pre-spawn grace: never a dropped waiter
     assert spawn_state.is_pid_alive(read_back.pid) is True
+    assert spawn_state.marker_is_live(read_back) is True
     assert marker.id in {m.id for m in spawn_state.pending_spawns(SESSION)}
+
+
+def test_a_stranded_pid_none_marker_stops_reading_alive_after_its_grace() -> None:
+    # Given: a pre-Popen marker whose writer died before stamping a pid
+    now = datetime.now(timezone.utc)
+    fresh = replace(_marker(), pid=None, pid_start_time=None, started=now.isoformat())
+    stale = replace(
+        _marker(),
+        pid=None,
+        pid_start_time=None,
+        started=(now - timedelta(seconds=spawn_state.PRE_SPAWN_GRACE_SECONDS + 1)).isoformat(),
+    )
+    for marker in (fresh, stale):
+        payload = marker.to_payload()
+        payload.pop("pid")
+        payload.pop("pid_start_time")
+        spawn_state.SPAWN_LOG_DIR.mkdir(parents=True, exist_ok=True)
+        (spawn_state.SPAWN_LOG_DIR / f"{marker.id}.json").write_text(
+            json.dumps(payload), encoding="utf-8"
+        )
+
+    # When: liveness is asked about both
+    # Then: the fresh one holds its waiter, the stranded one expires, and nothing is written
+    assert spawn_state.marker_is_live(fresh, now=now) is True
+    assert spawn_state.marker_is_live(stale, now=now) is False
+    assert {m.id for m in spawn_state.pending_spawns(SESSION)} == {fresh.id}
+    on_disk = spawn_state.read_marker(spawn_state.marker_path(stale.id))
+    assert on_disk is not None and on_disk.status == "running" and on_disk.finished is None
 
 
 def test_is_pid_alive_distinguishes_a_live_process_from_a_reaped_one() -> None:
@@ -230,4 +262,120 @@ def test_a_running_marker_whose_process_died_is_not_pending() -> None:
     assert pending == {alive.id}
 
     # And the filter is pure: the dead marker is untouched on disk
+
     assert spawn_state.read_marker(spawn_state.marker_path(crashed.id)).status == "running"
+
+
+def test_process_start_time_matches_procfs_and_parses_a_tricky_comm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given: this live process, and a stat line whose comm has spaces and parens
+    start = spawn_state.process_start_time(os.getpid())
+    assert isinstance(start, int)
+    assert spawn_state.process_matches(os.getpid(), start) is True
+    assert spawn_state.process_start_time(_dead_pid()) is None
+    assert spawn_state.process_start_time(None) is None
+
+    fields = ["S", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
+              "13", "14", "15", "16", "17", "18", "424242"]
+    stat_line = f"123 (my (weird) name) {' '.join(fields)}\n"
+    monkeypatch.setattr(
+        spawn_state.Path,
+        "read_text",
+        lambda self, encoding="utf-8": stat_line if self.name == "stat" else "",
+    )
+    assert spawn_state.process_start_time(123) == 424242
+
+
+def test_process_matches_rejects_a_recycled_pid_and_tolerates_unreadable_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given: a live pid whose current start time differs from the recorded one
+    pid = os.getpid()
+    real_start = spawn_state.process_start_time(pid)
+    monkeypatch.setattr(spawn_state, "process_start_time", lambda _pid: real_start + 1)
+    assert spawn_state.process_matches(pid, real_start) is False
+
+    # And: a live pid whose start time cannot be read counts as alive
+    monkeypatch.setattr(spawn_state, "process_start_time", lambda _pid: None)
+    assert spawn_state.process_matches(pid, real_start) is True
+
+    # And: a legacy marker without a start time falls back to bare liveness
+    assert spawn_state.process_matches(pid, None) is True
+
+
+def test_pid_reuse_and_new_fields_round_trip_and_legacy_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given: a live run stamped with its real start time
+    start = spawn_state.process_start_time(os.getpid())
+    live = replace(_marker(), pid_start_time=start)
+    reused = replace(_marker(), pid_start_time=(start or 0) + 1)
+    path = spawn_state.write_marker(live)
+    assert spawn_state.read_marker(path) == live
+    assert spawn_state.pending_spawns(SESSION) == [live]
+
+    # And: a marker written before `pid_start_time` existed still parses and
+    # reads alive via the pid-only fallback
+    legacy = replace(_marker(), started=datetime.now(timezone.utc).isoformat())
+    legacy_path = spawn_state.write_marker(legacy)
+    payload = json.loads(legacy_path.read_text(encoding="utf-8"))
+    payload.pop("pid_start_time")
+    legacy_path.write_text(json.dumps(payload), encoding="utf-8")
+    legacy_read = spawn_state.read_marker(legacy_path)
+    assert legacy_read is not None and legacy_read.pid_start_time is None
+    assert legacy.id in {m.id for m in spawn_state.pending_spawns(SESSION)}
+
+    # When: the OS hands that live pid to a different process (start time differs)
+    reused_path = spawn_state.write_marker(reused)
+    monkeypatch.setattr(spawn_state, "process_start_time", lambda _pid: start + 2)
+    assert {m.id for m in spawn_state.pending_spawns(SESSION)} == {legacy_read.id}
+    # The lister is pure: the recycled marker is untouched on disk
+    assert spawn_state.read_marker(reused_path).status == "running"
+
+
+def test_settle_dead_markers_stamps_error_idempotently_and_leaves_live_and_finished_alone() -> None:
+    # Given: dead, recycled-pid, stranded, live, and already-finished markers
+    start = spawn_state.process_start_time(os.getpid())
+    dead = _marker(pid=_dead_pid())
+    recycled = replace(_marker(), pid_start_time=(start or 0) + 1)
+    stranded = replace(_marker(), pid=None, pid_start_time=None,
+                       started=(datetime.now(timezone.utc) - timedelta(seconds=121)).isoformat())
+    live = replace(_marker(), pid_start_time=start)
+    done = _marker(status="done")
+    for marker in (dead, recycled, stranded, live, done):
+        spawn_state.write_marker(marker)
+
+    # When: the status-layer settle helper runs twice
+    spawn_state.settle_dead_markers()
+    settled = {
+        m.id: spawn_state.read_marker(spawn_state.marker_path(m.id))
+        for m in (dead, recycled, stranded, live, done)
+    }
+    for marker in (dead, recycled, stranded):
+        got = settled[marker.id]
+        assert got is not None and got.status == "error"
+        assert got.finished is not None
+    first_finished = settled[dead.id].finished
+    assert settled[live.id].status == "running" and settled[live.id].finished is None
+    assert settled[done.id].finished is None  # untouched
+
+    # And: a second run rewrites nothing (idempotent)
+    before = {path: path.read_bytes() for path in spawn_state.SPAWN_LOG_DIR.glob("*.json")}
+    spawn_state.settle_dead_markers()
+    for path, content in before.items():
+        assert path.read_bytes() == content
+    assert settled[dead.id].finished == first_finished
+
+
+def test_settle_dead_markers_is_best_effort_when_a_write_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given: a dead marker whose rewrite fails with OSError
+    dead = _marker(pid=_dead_pid())
+    spawn_state.write_marker(dead)
+    monkeypatch.setattr(
+        spawn_state, "write_marker", lambda _m: (_ for _ in ()).throw(OSError("read-only fs"))
+    )
+    # When / Then: never raises
+    spawn_state.settle_dead_markers()

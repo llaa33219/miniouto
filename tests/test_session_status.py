@@ -103,7 +103,14 @@ def _owner(session: str, pid: int, *, kind: str = owner.TUI, boot: str = "other-
     return path
 
 
-def _wake(job_id: str, session: str, pid: int, *, status: str = spawn_state.RUNNING) -> Path:
+def _wake(
+    job_id: str,
+    session: str,
+    pid: int,
+    *,
+    status: str = spawn_state.RUNNING,
+    pid_start_time: int | None = None,
+) -> Path:
     """Write a wake marker by hand. Returns its path."""
 
     return spawn_state.write_marker(
@@ -115,6 +122,7 @@ def _wake(job_id: str, session: str, pid: int, *, status: str = spawn_state.RUNN
             log=None,
             status=status,
             pid=pid,
+            pid_start_time=pid_start_time,
         )
     )
 
@@ -236,6 +244,49 @@ def test_session_status_hides_a_wake_whose_process_died() -> None:
     # Then: only the genuinely live run is awake; a crashed or finished one is not
     assert result.exit_code == 0
     assert [row["id"] for row in _load(result)["wakes"]] == ["wake-20260101-000001-aaaaaa"]
+    # And: the status command settled the crashed wake's marker to `error`
+    settled = spawn_state.read_marker(spawn_state.marker_path("wake-20260101-000002-bbbbbb"))
+    assert settled is not None and settled.status == "error" and settled.finished is not None
+
+
+def test_status_commands_settle_dead_and_recycled_markers_to_error() -> None:
+    # Given: a live-pid wake with a WRONG start time, a stranded pid=None wake,
+    # a dead owner, and a genuinely live wake with the right start time
+    session = "waking"
+    live_start = spawn_state.process_start_time(_live_pid())
+    _wake(
+        "wake-20260101-000001-aaaaaa",
+        session,
+        _live_pid(),
+        pid_start_time=live_start,
+    )
+    _wake(
+        "wake-20260101-000002-bbbbbb",
+        session,
+        _live_pid(),
+        pid_start_time=(live_start or 0) + 1,
+    )
+    _wake("wake-20260101-000003-cccccc", session, None)  # type: ignore[arg-type]
+    _owner("crashed", _dead_pid(), kind=owner.CHAT)
+
+    # When: both status surfaces run
+    for argv in (["status"], ["session", "status", session]):
+        result = runner.invoke(cli_app, argv)
+        assert result.exit_code == 0
+        doc = _load(result)
+        assert doc["wakes"] == [doc["wakes"][0]] or doc["wakes"] == []
+        assert [row["id"] for row in doc["wakes"]] == ["wake-20260101-000001-aaaaaa"]
+        if "owner" in doc:
+            assert doc["owner"] is None
+        else:
+            assert [row["session"] for row in doc["owners"]] == []
+
+    # Then: the recycled and stranded markers settled to `error`; the live one did not
+    for job_id in ("wake-20260101-000002-bbbbbb", "wake-20260101-000003-cccccc"):
+        marker = spawn_state.read_marker(spawn_state.marker_path(job_id))
+        assert marker is not None and marker.status == "error" and marker.finished is not None
+    live_marker = spawn_state.read_marker(spawn_state.marker_path("wake-20260101-000001-aaaaaa"))
+    assert live_marker is not None and live_marker.status == "running"
 
 
 def test_session_status_hides_a_wake_that_belongs_to_another_session() -> None:

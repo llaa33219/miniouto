@@ -98,6 +98,7 @@ def _root(
 def status() -> None:
     """Show current configuration, as YAML."""
 
+    from ..core import spawn_state
     from ..storage import providers as provider_store
     from ..storage import sessions as session_store
     from ..storage import settings as settings_store
@@ -125,6 +126,7 @@ def status() -> None:
     for name, cwd, _mtime in session_store.list_sessions_with_meta():
         (here_names if cwd == here else other_names).append(name)
 
+    spawn_state.settle_dead_markers()
     print_yaml(
         {
             "provider": s.provider or "-",

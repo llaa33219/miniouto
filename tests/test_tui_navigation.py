@@ -43,6 +43,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import re
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -599,14 +600,17 @@ async def _await_pin(
     row: str | None = None,
     row_value: str | None = None,
     rounds: int = 200,
+    timeout: float = 15.0,
 ) -> None:
     """Pump until the session pin holds ``field == value`` (and the row shows it).
 
     The popup's writes are CLI children on workers, and the row repaint after
     the write is ANOTHER child (`config show`); the assert that follows a pick
-    must wait for the whole chain to land.
+    must wait for the whole chain to land. ``timeout`` is a wall budget: under
+    full-suite load the workers' children can take seconds to schedule.
     """
 
+    deadline = time.monotonic() + timeout
     for _ in range(rounds):
         pinned = session_config.read(session)
         written = pinned is not None and getattr(pinned, field) == value
@@ -616,6 +620,8 @@ async def _await_pin(
         if written and painted:
             await pilot.pause()
             return
+        if time.monotonic() >= deadline:
+            break
         await pilot.pause(0.02)
     raise AssertionError(f"pin {field} never became {value!r} with row {row}={row_value!r}")
 
@@ -724,8 +730,25 @@ def test_the_chips_follow_a_pick_without_a_reload(settings_home: str) -> None:
             assert isinstance(app.screen, SelectionModal)
             app.screen.dismiss("low")
             session = app._session_name or ""
-            await _await_pin(pilot, session, field="reasoning", value="low")
-            await _settle(pilot)
+            popup = app.screen
+            await _await_pin(
+                pilot,
+                session,
+                field="reasoning",
+                value="low",
+                popup=popup,
+                row="reasoning",
+                row_value="Reasoning: low",
+            )
+            # The chip behind the popup repaints from the same `config show`
+            # read after `_apply_flow` calls `_on_change`; wait on it directly
+            # rather than on a fixed number of loop yields.
+            deadline = time.monotonic() + 15.0
+            while (
+                app._panel.get_chip("outo").render().plain != "outo: alpha-default low"
+                and time.monotonic() < deadline
+            ):
+                await pilot.pause(0.02)
             # Then: the popup row AND the chip behind it both show it
             assert _row_text(app.screen, "reasoning") == "Reasoning: low"
             assert app._panel.get_chip("outo").render().plain == "outo: alpha-default low"
@@ -801,12 +824,20 @@ async def _edit_caps(
     # RECORD to hold what this edit asked for (a set OR a clear: the wait is
     # on the change, not on a value being present).
     wanted_output = int(output_tokens) if output_tokens.strip() else None
-    for _ in range(120):
-        await pilot.pause(0.02)
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline:
         current = provider_store.get(provider)
         if current is not None and current.max_output_tokens == wanted_output:
             break
-    await _settle(pilot)
+        await pilot.pause(0.02)
+    # The row repaint is a SECOND CLI child (`config show` / `_effective_config`)
+    # after the `provider edit` write lands; wait for the row itself rather
+    # than counting loop yields (`_settle` alone gives no wall time).
+    while (
+        _row_text(app.screen, "caps") != f"Caps: {context_window or '-'} / {output_tokens or '-'}"
+        and time.monotonic() < deadline
+    ):
+        await pilot.pause(0.02)
     assert isinstance(app.screen, ProviderSettingsPopup), "the popup did not survive the edit"
 
 

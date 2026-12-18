@@ -215,7 +215,7 @@ Submission flow: each submitted prompt is dispatched by `self.run_worker(self._d
 
 ## `miniouto --version`
 
-Prints `miniouto <version>` (from `miniouto.__version__`, currently `"0.13.2"`) and raises `typer.Exit()` (exit code 0).
+Prints `miniouto <version>` (from `miniouto.__version__`, currently `"0.13.3"`) and raises `typer.Exit()` (exit code 0).
 
 ---
 
