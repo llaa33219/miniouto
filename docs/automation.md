@@ -172,7 +172,7 @@ jq -r '"\(.id)  \(.status)  alarm=\(.alarm_session)  session=\(.session)"' \
 | `pid` | the detached process; `null` means "not known yet", and unknown reads as alive |
 | `return_path`, `role`, `style`, `log` | what the run promised, and where its stdio went |
 
-The read API is `core/spawn_state.py:pending_spawns(session)` — a pure filter that returns markers still claiming `running` **and** still backed by a live pid, so a crashed run drops out immediately instead of lingering forever:
+The read API is `core/spawn_state.py:pending_spawns(session)` — a pure filter that returns markers still claiming `running` **and** still backed by a live process — its pid alive, the recorded `/proc` start time still matching, and at least one thread not exited, so a crashed or force-killed run drops out immediately instead of lingering forever:
 
 ```python
 from miniouto.core import spawn_state
@@ -180,7 +180,7 @@ for marker in spawn_state.pending_spawns("mysession"):
     print(marker.id, marker.role, marker.return_path, marker.log)
 ```
 
-A pid is not a handle: if the OS recycles it, that marker stays pending for as long as the unrelated process lives. Liveness is a promise, not a proof — a SIGKILLed run never stamps its marker.
+A pid is not a handle: if the OS recycles it, that marker no longer passes the start-time check. A force-killed, unreaped process is a zombie, for which `os.kill(pid, 0)` still succeeds and `/proc` still answers — it is dead only when every thread has exited, so liveness is decided from the threads. Liveness is a promise, not a proof — a SIGKILLed run never stamps its marker.
 
 ### WAKE — process the queue
 

@@ -26,6 +26,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -136,6 +137,37 @@ def _dead_pid() -> int:
     proc = _REAL_POPEN(["true"], stdin=subprocess.DEVNULL)
     proc.wait()
     return proc.pid
+
+
+def _zombie() -> subprocess.Popen[bytes]:
+    """A SIGKILLed child that is deliberately NOT reaped — kernel state `Z`.
+
+    What a force-killed TUI / `chat` leaves behind when its parent never
+    waits for it. `os.kill(pid, 0)` still succeeds for it, so a plain pid probe
+    reads it as alive. The caller MUST reap it in a `finally` and keep the
+    `Popen` referenced until then (see `tests/test_spawn_state.py:_zombie`).
+    """
+
+    proc = _REAL_POPEN([sys.executable, "-c", "import time; time.sleep(60)"], stdin=subprocess.DEVNULL)
+    proc.kill()
+    # NEVER `proc.poll()` here: that is `waitpid(WNOHANG)`, which REAPS a child
+    # that has already exited — it would dissolve the very zombie being waited
+    # for. `/proc` alone decides.
+    deadline = time.monotonic() + 10.0
+    while True:
+        try:
+            stat_text = Path(f"/proc/{proc.pid}/stat").read_text(encoding="utf-8")
+            state = stat_text[stat_text.rindex(")") + 2 :].split()[0]
+        except OSError:
+            pytest.fail("the SIGKILLed child was reaped by something else before it was seen")
+        except (ValueError, IndexError):
+            state = ""
+        if state == "Z":
+            return proc
+        if time.monotonic() > deadline:
+            proc.wait()
+            pytest.fail("the SIGKILLed child did not become a zombie")
+        time.sleep(0.01)
 
 
 def _job_id(call: dict[str, Any]) -> str:
@@ -647,6 +679,37 @@ def test_an_owner_marker_whose_pid_is_dead_does_not_suppress_the_wake(spawned: l
     assert result.exit_code == 0
     assert len(spawned) == 1
     assert owner.owner_alive(session) is False
+
+
+def test_an_owner_marker_naming_a_zombie_does_not_suppress_the_wake(spawned: list) -> None:
+    """A force-killed owner that nobody reaped is dead — not "somebody is awake".
+
+    `os.kill(pid, 0)` succeeds for a zombie and `/proc/<pid>/stat` is still
+    readable, so the owner marker passes both the pid probe AND the start-time
+    identity check — the message then sat behind a process that will never
+    drain it. Liveness is decided by the process's THREADS, so it reads as
+    unowned and the message gets its wake.
+    """
+
+    # Given: an owner marker naming a SIGKILLed, unreaped child, stamped with
+    # that child's real start time (a genuine identity match)
+    proc = _zombie()
+    try:
+        session = _session()
+        _write_owner(session, pid=proc.pid, boot="the-killed-tui")
+        current = owner.read_owner(session)
+        assert current is not None and current.start_time is not None  # identity IS intact
+
+        # When: ownership is asked, and a message is inserted
+        result = _insert(session)
+
+        # Then: no owner — and the wake is spawned instead of being swallowed
+        assert owner.owner_alive(session) is False
+        assert result.exit_code == 0
+        assert len(spawned) == 1
+        assert inbox.pending_count(session) == 1
+    finally:
+        proc.wait()  # reap: never leak a zombie out of the suite
 
 
 def test_an_owner_marker_with_a_recycled_live_pid_reads_as_unowned(

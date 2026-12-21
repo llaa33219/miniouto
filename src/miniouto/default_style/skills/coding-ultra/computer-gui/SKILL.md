@@ -1,6 +1,6 @@
 ---
 name: computer-gui
-description: Read before the first Computer tool call of a run — launching, screenshotting, or clicking anything on a virtual screen — and again when a screenshot comes back empty, a screen dies, or you need to drive a browser. Covers when a GUI is justified at all, the screenshot-act-screenshot loop, coordinates, multiple screens, browser isolation with a throwaway profile, reading common desktop UIs, what to do without vision, and cleanup.
+description: Read this BEFORE the first `Computer` action of a run — launching, screenshotting, or clicking anything on a virtual screen — and again whenever you are considering a GUI for a job a command might already do (fetch a page, read or convert a file, drive git, call an API): decide CLI-first here first. Also read it when a screenshot comes back empty, a screen dies, or you need to drive a browser. Covers when a GUI is justified at all, the screenshot → act → screenshot loop, coordinates, multiple screens, browser isolation with a throwaway profile, reading common desktop UIs, what to do without vision, and cleanup.
 ---
 
 # Computer — driving a GUI

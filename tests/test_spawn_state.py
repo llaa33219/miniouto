@@ -12,9 +12,12 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
+import time
 import uuid
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -56,6 +59,54 @@ def _marker(
         log="/tmp/spawn.log",
         pid=os.getpid() if pid is None else pid,
     )
+
+# The leader thread exiting (`pthread_exit`) while a worker keeps running: the
+# PROCESS is alive, while `/proc/<pid>/stat` (the leader) already says `Z`.
+_LEADER_EXITED_WORKER_RUNNING = """\
+import ctypes, sys, threading, time
+threading.Thread(target=lambda: time.sleep(60), daemon=True).start()
+sys.stdout.write("ready\\n")
+sys.stdout.flush()
+ctypes.CDLL("libc.so.6").pthread_exit(None)
+"""
+
+
+def _zombie() -> subprocess.Popen[bytes]:
+    """A child that was SIGKILLed and deliberately NOT reaped — kernel state `Z`.
+
+    `os.kill(pid, 0)` still succeeds on it and `/proc/<pid>/stat` is still
+    readable, which is exactly why a pid probe alone cannot see its death.
+    The caller MUST reap it in a `finally` (`proc.wait()`) and keep `proc`
+    referenced meanwhile: an unreferenced, still-running `Popen` is reaped by
+    the next `subprocess.Popen` (`subprocess._cleanup`), which would dissolve
+    the zombie under the test.
+    """
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"], stdin=subprocess.DEVNULL
+    )
+    proc.kill()
+    # NEVER `proc.poll()` here: that is `waitpid(WNOHANG)`, which REAPS a child
+    # that has already exited — it would dissolve the very zombie being waited
+    # for (measured: about one run in six). `/proc` alone decides.
+    deadline = time.monotonic() + 10.0
+    while True:
+        try:
+            if _proc_state(proc.pid) == "Z":
+                return proc
+        except OSError:
+            pytest.fail("the SIGKILLed child was reaped by something else before it was seen")
+        if time.monotonic() > deadline:
+            proc.wait()
+            pytest.fail("the SIGKILLed child did not become a zombie")
+        time.sleep(0.01)
+
+
+def _proc_state(pid: int) -> str:
+    """`/proc/<pid>/stat` field 3 — the leader thread's scheduler state."""
+
+    stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+    return stat_text[stat_text.rindex(")") + 2 :].split()[0]
 
 
 def test_write_then_read_round_trips_every_field() -> None:
@@ -264,6 +315,106 @@ def test_a_running_marker_whose_process_died_is_not_pending() -> None:
     # And the filter is pure: the dead marker is untouched on disk
 
     assert spawn_state.read_marker(spawn_state.marker_path(crashed.id)).status == "running"
+
+
+# ── liveness: a force-killed, unreaped (zombie) child is DEAD ───────────────
+#
+# A detached run that dies by SIGKILL never calls `finish_marker`, and nobody
+# reaps it either: its parent (`ensure_wake` / `_detach`) exits without
+# waiting, so the pid lingers as a zombie. `os.kill(pid, 0)` SUCCEEDS on a
+# zombie and `/proc/<pid>/stat` stays readable, so a pid probe alone keeps
+# reporting it alive forever — a dead run listed as awake, and its marker
+# suppressing the next wake. Liveness therefore asks the THREADS.
+
+
+def test_a_zombie_child_is_not_alive_even_though_kill_zero_succeeds() -> None:
+    # Given: a child that was SIGKILLed and not reaped — `os.kill(pid, 0)`
+    # still succeeds for it
+    proc = _zombie()
+    try:
+        os.kill(proc.pid, 0)  # the probe the old liveness relied on: no raise
+
+        # When / Then: every liveness entry point says DEAD, because no thread
+        # of that process can run again
+        assert spawn_state.is_pid_alive(proc.pid) is False
+        start = spawn_state.process_start_time(proc.pid)  # still readable: a zombie
+        assert isinstance(start, int)
+        assert spawn_state.process_matches(proc.pid, start) is False
+        assert spawn_state.process_matches(proc.pid, None) is False  # the pid-only fallback too
+    finally:
+        proc.wait()  # reap: never leak a zombie out of the suite
+
+
+def test_a_running_marker_backed_by_a_zombie_is_not_live_and_not_pending() -> None:
+    # Given: a marker naming the zombie, stamped with its real start time
+    proc = _zombie()
+    try:
+        zombie = replace(_marker(pid=proc.pid), pid_start_time=spawn_state.process_start_time(proc.pid))
+        spawn_state.write_marker(zombie)
+
+        # When / Then: it is neither live nor owed to the session as a waiter
+        assert spawn_state.marker_is_live(zombie) is False
+        assert zombie.id not in {m.id for m in spawn_state.pending_spawns(SESSION)}
+
+        # And settling stamps it `error` — the status commands' one write
+        spawn_state.settle_dead_markers()
+        settled = spawn_state.read_marker(spawn_state.marker_path(zombie.id))
+        assert settled is not None and settled.status == "error" and settled.finished is not None
+    finally:
+        proc.wait()
+
+
+def test_a_process_whose_leader_thread_exited_but_with_a_live_worker_is_alive() -> None:
+    # Given: a child whose MAIN thread called `pthread_exit` while a worker
+    # keeps running — the leader already reads `Z`, the process does not
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _LEADER_EXITED_WORKER_RUNNING],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None and proc.stdout.readline() == "ready\n"
+        # "ready" is printed just BEFORE `pthread_exit`, so wait for the leader
+        # to have actually exited — otherwise this proves nothing about a `Z` leader
+        deadline = time.monotonic() + 10.0
+        while _proc_state(proc.pid) != "Z" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert _proc_state(proc.pid) == "Z"  # the leader alone would read as dead
+
+        # When / Then: liveness is decided by the THREADS, so it stays alive
+        assert spawn_state.is_pid_alive(proc.pid) is True
+        start = spawn_state.process_start_time(proc.pid)
+        assert spawn_state.process_matches(proc.pid, start) is True
+        marker = replace(_marker(pid=proc.pid), pid_start_time=start)
+        assert spawn_state.marker_is_live(marker) is True
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_liveness_stays_alive_when_the_thread_table_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given: an EXISTING pid whose thread table answers nothing — no `/proc`
+    # (a non-Linux host), an unreadable task directory, or not one readable
+    # thread stat
+    pid = os.getpid()
+
+    def probe_must_not_run(_pid: int) -> bool | None:
+        raise AssertionError("the thread probe must not run for a pid that does not exist")
+
+    monkeypatch.setattr(spawn_state, "_has_running_thread", probe_must_not_run)
+    assert spawn_state.is_pid_alive(_dead_pid()) is False  # `os.kill` said gone: final
+
+    monkeypatch.setattr(spawn_state, "_has_running_thread", lambda _pid: None)
+    assert spawn_state.is_pid_alive(pid) is True  # unknown keeps the `os.kill` answer
+    assert spawn_state.is_pid_alive(None) is True
+
+    # And the probe itself answers "unknown" — never a guess — when `/proc`
+    # cannot be listed at all
+    monkeypatch.setattr(spawn_state.os, "listdir", lambda _p: (_ for _ in ()).throw(OSError("no /proc")))
+    assert spawn_state._has_running_thread(pid) is None
 
 
 def test_process_start_time_matches_procfs_and_parses_a_tricky_comm(

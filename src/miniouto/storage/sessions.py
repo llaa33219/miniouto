@@ -331,10 +331,11 @@ def finish_turn(
 ) -> None:
     """Stamp the running turn done/interrupted and optionally rewrite history.
 
-    `history=None` keeps the on-disk transcript as-is — on failed or
-    cancelled turns that is the last incrementally persisted snapshot,
-    which reflects real mid-turn progress. The prompt fallback only
-    matters when `begin_turn` never landed (e.g. disk error at start).
+    `core/chat.py` passes the sanitized live transcript for a turn that ended
+    without a `Response` (stop, failure, interrupt), so what the model was last
+    sent is kept; `history=None` keeps the on-disk transcript as-is instead.
+    The prompt fallback only matters when `begin_turn` never landed (e.g. disk
+    error at start).
     """
 
     data = load(name)

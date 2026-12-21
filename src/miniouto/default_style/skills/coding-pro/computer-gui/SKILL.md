@@ -1,6 +1,6 @@
 ---
 name: computer-gui
-description: Read this before the first Computer tool action — whenever you need to launch or drive a GUI app in a virtual headless display, click or type into a window, take and read screenshots, open a JavaScript-rendered page or a site that curl cannot fetch, or verify a UI change visually. Also read it when screenshots come back as text instead of an image. Covers the spawn → launch → screenshot → act → screenshot loop, the screenshot-before-click rule, coordinate rules, multi-screen isolation, CLI-first judgment, cleanup, and what to do without vision.
+description: Read this BEFORE the first `Computer` action of a run — whenever you need to launch or drive a GUI app in a virtual headless display, click or type into a window, take and read screenshots, open a JavaScript-rendered page or a site that curl cannot fetch, or verify a UI change visually — and again whenever you are considering a GUI for a job a command might already do (fetch a page, read or convert a file, drive git, call an API): decide CLI-first here first. Also read it when screenshots come back as text instead of an image. Covers the spawn → launch → screenshot → act → screenshot loop, the screenshot-before-click rule, coordinate rules, multi-screen isolation, cleanup, and what to do without vision.
 ---
 
 # Computer GUI

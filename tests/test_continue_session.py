@@ -304,7 +304,8 @@ def test_the_continuation_reexpands_this_session_with_the_new_session_name(
     session = "handoff-token-old"
 
     async def handler(request: harness.Request) -> co.LLMResponse:
-        if len(request.messages) == 2:
+        # Hand off on the first two calls; the message COUNT is not a fresh-session proxy any more.
+        if request.index < 2:
             return _tool_call_response(
                 "call-1", "continue_session", summary_dir=str(summary_folder)
             )

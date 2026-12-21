@@ -19,6 +19,8 @@ that is SIGKILLed (or crashes) never calls `finish_marker`, so its marker
 keeps saying `"running"` on disk; `pending_spawns` keeps only markers whose
 pid is alive AND (when recorded) still has the same `/proc` start time
 (`process_matches`), so a recycled pid no longer passes as the dead run.
+"Alive" means the pid still has a running THREAD: a force-killed child that
+nobody has reaped is a zombie, and a zombie is dead (`is_pid_alive`).
 A marker stranded before `Popen` (no pid and no start time) expires after
 `PRE_SPAWN_GRACE_SECONDS`. `pending_spawns` stays a pure filter; the status
 commands call `settle_dead_markers` to stamp dead `"running"` markers
@@ -42,6 +44,11 @@ RUNNING = "running"
 VALID_STATUSES = ("running", "done", "error", "stopped")
 
 _SUFFIX = ".json"
+
+# `/proc/<pid>/task/<tid>/stat` field 3 states in which a thread has exited
+# and will never run again: Z = zombie (exited, not yet reaped), X = dead,
+# x = dead (the pre-2.6.0 spelling, still documented).
+_DEAD_THREAD_STATES = frozenset("ZXx")
 
 # How long a marker written BEFORE `Popen` (pid=None, no start time) may
 # block a session when its writer died in that millisecond window.
@@ -124,6 +131,40 @@ def finish_marker(job_id: str, status: str, *, finished: str | None = None) -> N
     )
 
 
+def _has_running_thread(pid: int) -> bool | None:
+    """Does `pid` still have at least one thread that can run? `None` = unknown.
+
+    The leader thread is NOT the answer. A process whose main thread called
+    `pthread_exit` keeps running its other threads while `/proc/<pid>/stat`
+    already shows the leader as `Z`, and a force-killed unreaped child shows
+    `Z` for the leader AND every worker. So every `/proc/<pid>/task/<tid>/stat`
+    is read and the process is alive as soon as ONE thread is not dead.
+
+    `None` — no readable task directory, or not one thread stat readable (no
+    `/proc`, a non-Linux host, a permission problem) — lets the caller fall
+    back to its own answer instead of guessing.
+    """
+
+    try:
+        task_dir = Path(f"/proc/{pid}/task")
+        thread_stats = [task_dir / tid / "stat" for tid in os.listdir(task_dir)]
+    except OSError:
+        return None
+    read_one = False
+    for stat_path in thread_stats:
+        try:
+            stat_text = stat_path.read_text(encoding="utf-8")
+            # Field 3 (state), parsed after the LAST `)` like `process_start_time`,
+            # because `comm` (field 2) may itself contain spaces and parentheses.
+            state = stat_text[stat_text.rindex(")") + 2 :].split()[0]
+        except (OSError, ValueError, IndexError):
+            continue  # a thread that exited between listdir and read: not evidence
+        read_one = True
+        if state not in _DEAD_THREAD_STATES:
+            return True
+    return False if read_one else None
+
+
 def is_pid_alive(pid: int | None) -> bool:
     """Is `pid` still a process? `None` (unknown) counts as alive.
 
@@ -132,6 +173,12 @@ def is_pid_alive(pid: int | None) -> bool:
     raises `PermissionError` (alive, owned by another user), or raises
     `ProcessLookupError`/any other `OSError` (gone). Unknown is deliberately
     alive — an unanswerable question must not silently release a waiter.
+
+    One correction, only when the probe SUCCEEDS: it succeeds for a zombie
+    too (the kernel keeps the pid until the parent reaps it), and a force-
+    killed detached run never reaps itself. So a pid that exists is asked
+    whether it still has a running thread, and only an explicit "no thread
+    can run" turns it dead — "unknown" keeps the `os.kill` answer.
     """
 
     if pid is None:
@@ -142,7 +189,7 @@ def is_pid_alive(pid: int | None) -> bool:
         return True
     except OSError:
         return False
-    return True
+    return _has_running_thread(pid) is not False
 
 
 def process_start_time(pid: int | None) -> int | None:
@@ -150,7 +197,8 @@ def process_start_time(pid: int | None) -> int | None:
 
     Parsed after the LAST `)` because `comm` (field 2) may itself contain
     spaces and parentheses. Returns None on non-Linux, unreadable procfs, or
-    a dead pid — callers then fall back to the bare pid probe.
+    a pid that no longer exists — callers then fall back to the bare pid
+    probe. A zombie still answers: it has exited but its pid is not gone.
     """
 
     if pid is None or not Path("/proc").is_dir():
@@ -167,8 +215,9 @@ def process_matches(pid: int | None, start_time: int | None) -> bool:
     """Is `pid` alive AND the same process instance that recorded `start_time`?
 
     Without a recorded start time this is the legacy pid probe. A live pid
-    whose current start time is unreadable (e.g. a zombie or non-Linux host)
-    counts as alive: an unanswerable identity check must not drop a live run.
+    whose current start time is unreadable (e.g. a non-Linux host) counts as
+    alive: an unanswerable identity check must not drop a live run. A zombie
+    never reaches this check — `is_pid_alive` already calls it dead.
     """
 
     if not is_pid_alive(pid):

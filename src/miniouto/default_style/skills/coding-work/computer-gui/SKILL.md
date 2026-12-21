@@ -1,6 +1,6 @@
 ---
 name: computer-gui
-description: Read before driving a GUI application with the Computer tool: whether a GUI is required at all, the spawn → launch → screenshot → act loop, coordinates, browser profile isolation, a provider without vision, and cleanup.
+description: Read this BEFORE your first `Computer` action of a run — launching, screenshotting, clicking or typing on a virtual screen, or opening a browser — and again whenever you are considering a GUI for a job a command might already do (fetch a page, read or convert a file, drive git, call an API): decide CLI-first here first. Covers whether a GUI is required at all, the spawn → launch → screenshot → act loop, coordinates, browser profile isolation, a provider without vision, and cleanup.
 ---
 
 # Computer — driving a GUI, and only when a GUI is required

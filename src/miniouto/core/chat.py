@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import concurrent.futures
 import re
 import threading
 import time
@@ -31,6 +32,7 @@ from .runtime import (
     LoopCancelledError,
     LoopRepeatedError,
     build_runtime,
+    live_messages,
     resolve_runtime_from_settings,
     sanitize_history,
     supervised_run,
@@ -85,16 +87,24 @@ def _get_turn_loop() -> asyncio.AbstractEventLoop:
         return _turn_loop
 
 
-def _run_turn_coro(coro: Any) -> Any:
+def _run_turn_coro(coro: Any, *, on_future: Callable[[Any], None] | None = None) -> Any:
     """Run a turn coroutine on the persistent loop and block for its result.
 
     Replaces asyncio.run(coro): same synchronous contract, but the loop is
     never closed, so async clients created during the turn stay valid for the
     next one. Exceptions propagate to the caller exactly as asyncio.run did.
+
+    `on_future`, when given, receives the concurrent.futures.Future the
+    coroutine runs under, right after it is submitted — so a caller whose
+    wait is interrupted by a BaseException (a SIGINT lands in THIS thread,
+    not in the coroutine) can still reach the still-running turn and stop
+    it. Without it the call behaves exactly as before.
     """
 
     loop = _get_turn_loop()
     future = asyncio.run_coroutine_threadsafe(coro, loop)
+    if on_future is not None:
+        on_future(future)
     return future.result()
 
 
@@ -339,6 +349,7 @@ class _TurnPersister:
         self._session = session_name
         self._events: list[dict[str, Any]] = []
         self._last_write = 0.0
+        self._closed = False
 
     def begin(self, prompt: str) -> None:
         with suppress(Exception):
@@ -370,7 +381,24 @@ class _TurnPersister:
         with suppress(Exception):
             session_store.prune_turn_events(self._session, msg_refs)
 
+    def close(self) -> None:
+        """End this turn's history writes: `persist_history` is a no-op afterwards.
+
+        Called once the turn has ended WITHOUT a `Response` and its transcript
+        has been persisted by `_finish_turn`. The loop may still be winding
+        down on the turn thread (a hook firing in the last moment, or one
+        that was mid-flight when a BaseException pulled the caller out), and
+        its `ON_ITERATION` snapshot would otherwise overwrite the transcript
+        that was just written — a stale view of a turn that is over.
+        `on_event` needs no gate: `update_turn_events` writes nothing once no
+        turn is `running`. Idempotent; never raises.
+        """
+
+        self._closed = True
+
     def persist_history(self, messages: Any) -> None:
+        if self._closed:
+            return
         with suppress(Exception):
             clean = sanitize_history(messages)
             if not clean:
@@ -502,13 +530,20 @@ def _run_chat_prepared(opts: ChatOptions, sink: _RecordingSink) -> str:
     sink.begin_working()
     try:
         try:
+            turn_future: concurrent.futures.Future[Any] | None = None
+
+            def capture_future(future: concurrent.futures.Future[Any]) -> None:
+                nonlocal turn_future
+                turn_future = future
+
             response = _run_turn_coro(
                 _run_with_watchdog(
                     agent, opts.prompt, core_msgs,
                     sink=sink, cancel_event=stop,
                     on_removed=sink.remove_events,
                     partials=stream_partials,
-                )
+                ),
+                on_future=capture_future,
             )
         except LoopCancelledError:
             handed_off = summary.pending_handoff()
@@ -528,9 +563,15 @@ def _run_chat_prepared(opts: ChatOptions, sink: _RecordingSink) -> str:
                 sink.emit_final_answer(final, session_name)
                 return final
             # User force-stopped the loop — a clean cancel, not a failure:
-            # persist the turn but skip the failure diagnostics dump.
+            # persist the transcript the model was sent (not just the last
+            # ON_ITERATION snapshot) but skip the failure diagnostics dump.
             sink.end_working()
-            _finish_turn(session_name, None, opts, sink, status=STATUS_INTERRUPTED)
+            _finish_turn(
+                session_name, None, opts, sink,
+                status=STATUS_INTERRUPTED,
+                history=_interrupted_history(opts.prompt, core_msgs),
+            )
+            persister.close()
             raise
         except LoopRepeatedError as exc:
             # The model kept repeating itself through every restart. Same
@@ -543,7 +584,12 @@ def _run_chat_prepared(opts: ChatOptions, sink: _RecordingSink) -> str:
                     text=f"repetition-stop: {type(exc).__name__}: {exc}",
                 ).to_dict()
             )
-            _finish_turn(session_name, None, opts, sink, status=STATUS_INTERRUPTED)
+            _finish_turn(
+                session_name, None, opts, sink,
+                status=STATUS_INTERRUPTED,
+                history=_interrupted_history(opts.prompt, core_msgs),
+            )
+            persister.close()
             _dump_failure_diagnostics(exc, session_name, quiet=opts.quiet_diagnostics)
             raise
         except Exception as exc:
@@ -556,8 +602,48 @@ def _run_chat_prepared(opts: ChatOptions, sink: _RecordingSink) -> str:
                     text=f"{type(exc).__name__}: {exc}",
                 ).to_dict()
             )
-            _finish_turn(session_name, None, opts, sink, status=STATUS_INTERRUPTED)
+            _finish_turn(
+                session_name, None, opts, sink,
+                status=STATUS_INTERRUPTED,
+                history=_interrupted_history(opts.prompt, core_msgs),
+            )
+            persister.close()
             _dump_failure_diagnostics(exc, session_name, quiet=opts.quiet_diagnostics)
+            raise
+        except BaseException:
+            # KeyboardInterrupt is the production case (a sibling of Exception,
+            # not one): the TUI stops its chat child with SIGINT, and
+            # `future.result()` of run_coroutine_threadsafe raises it in THIS
+            # thread at once while the coroutine keeps running on the turn
+            # loop. asyncio.CancelledError and SystemExit land here too.
+            # Without this branch the interrupt bypasses every handler above —
+            # the turn stayed "running" on disk and the transcript the model
+            # was already sent was lost. Stamping `interrupted` and persisting
+            # is right for each of them (no error event, no diagnostics: a
+            # Ctrl-C is a stop, not a failure), then it propagates.
+            #
+            # But the turn is STILL RUNNING, and a loop that outlives its
+            # caller can drain the inbox and overwrite the history written
+            # here — so stop it FIRST, before anything is persisted: set the
+            # cancel event (the hook-boundary guard ends it at the next
+            # hook), cancel the future, and wait a bounded 2 s for it to
+            # settle (the TUI waits 10 s after SIGINT before it kills). A
+            # future that is already done, or one that does not settle in
+            # time, must not raise or hang here: proceed to persist and
+            # re-raise regardless. `persister.close()` below is the second
+            # gate — a hook that still fires after this cannot rewrite the
+            # history that was just persisted.
+            stop.set()
+            if turn_future is not None and not turn_future.done():
+                turn_future.cancel()
+                concurrent.futures.wait([turn_future], timeout=2.0)
+            sink.end_working()
+            _finish_turn(
+                session_name, None, opts, sink,
+                status=STATUS_INTERRUPTED,
+                history=_interrupted_history(opts.prompt, core_msgs),
+            )
+            persister.close()
             raise
     finally:
         sink.end_working()
@@ -568,6 +654,54 @@ def _run_chat_prepared(opts: ChatOptions, sink: _RecordingSink) -> str:
     return final
 
 
+def _fold_prompt(history: list[co.Message] | None, prompt: str) -> list[co.Message]:
+    """A copy of `history` carrying `prompt` as its trailing user turn.
+
+    The rule `runtime._make_alarm_hook` applies when it delivers a queued
+    message: if the transcript already ends in a user message the text is
+    FOLDED into it (joined with a blank line) rather than appended, because
+    providers reject two consecutive user messages. Never mutates the input
+    list or its messages — a resumed attempt gets a fresh list every time.
+    """
+
+    if not history:
+        return [co.Message(role="user", content=prompt)]
+    out = list(history)
+    last = out[-1]
+    if last.role == "user" and isinstance(last.content, str):
+        out[-1] = last.model_copy(update={"content": f"{last.content}\n\n{prompt}"})
+    else:
+        out.append(co.Message(role="user", content=prompt))
+    return out
+
+
+def _interrupted_history(
+    prompt: str, history: list[co.Message] | None
+) -> list[dict[str, Any]] | None:
+    """The transcript the model was sent, for a turn that ended without a `Response`.
+
+    The `ON_ITERATION` snapshot predates everything appended after the last
+    completed iteration: a message the BEFORE_LLM_CALL inbox hook drained
+    (and unlinked — there is no re-delivery), and the turn's own prompt when
+    no iteration ever completed. Persisting only that snapshot loses them, so
+    an interrupted or failed turn writes what the model was actually handed:
+    the live list coreouto was working on (`runtime.live_messages`, captured
+    at BEFORE_LLM_CALL), sanitized so no dangling assistant tool call is left
+    for the provider to reject on the next turn. With no live list the loop
+    never reached an LLM call, so the prompt is folded into the loaded history
+    instead — what the model would have been sent. None when there is nothing
+    to persist.
+    """
+
+    live = live_messages("outo")
+    if live is None:
+        live = _fold_prompt(history, prompt)
+    clean = sanitize_history(live)
+    if not clean:
+        return None
+    return [_dump_message(m) for m in clean]
+
+
 def _finish_turn(
     session_name: str,
     response: Any,
@@ -576,18 +710,20 @@ def _finish_turn(
     *,
     status: str,
     assistant: str = "",
+    history: list[dict[str, Any]] | None = None,
 ) -> None:
     """Stamp the running turn finished and rewrite restorable history.
 
     History = `Response.messages` minus system messages (coreouto always
     prepends a fresh system prompt on the next call, so persisting it
     would duplicate it every turn — see coreouto examples/21). On a failed
-    or cancelled turn (response=None) the incrementally persisted on-disk
-    history is kept — it already reflects real mid-turn progress.
+    or cancelled turn (response=None) the caller hands over the transcript
+    the model was last sent as `history` (`_interrupted_history`), so the
+    record keeps what the model already saw instead of the last ON_ITERATION
+    snapshot; `None` keeps the on-disk history as-is.
     """
 
     try:
-        history = None
         if response is not None:
             history = [
                 _dump_message(m) for m in response.messages if m.role != "system"
@@ -664,8 +800,36 @@ async def _run_with_watchdog(
         sink.emit_loop_event(LoopEvent(actor="watchdog", kind="alarm", text=alarm))
         sink.update_activity("watchdog repetition alarm")
 
+    def start(p: str | None, h: list[co.Message] | None) -> Any:
+        # Every attempt — the first call and the watchdog's restarts — goes
+        # through here. A transcript that already ends in a user message (a
+        # session whose previous turn was interrupted after that message was
+        # drained, so the next prompt would sit right behind it) gets the
+        # prompt FOLDED into it instead of appended: providers reject two
+        # consecutive user messages. Same rule as `runtime._make_alarm_hook`.
+        # `p is None` (a transcript-only stall resume) and `h is None` (a fresh
+        # session: a bare prompt, exactly as before) pass straight through.
+        # EVERY other prompt folds — the repetition ALARM included, and it is
+        # the one that needs it most: a verdict that trips while a stream is
+        # still open force-stops the attempt BEFORE the assistant message is
+        # appended, so the sanitized transcript ends in the USER prompt. An
+        # appended alarm would be a second consecutive user message, which
+        # providers reject. The alarm keeps its contract by going FIRST, so
+        # `inbox.ALARM_HEADER` stays the first line of the merged message.
+        if p is None or h is None:
+            return agent.call(p, history=h)
+        last = h[-1] if h else None
+        if last is not None and last.role == "user" and isinstance(last.content, str):
+            if p.startswith(inbox.ALARM_HEADER):
+                merged = f"{p}\n\n{last.content}" if last.content else p
+                return agent.call(
+                    None, history=[*h[:-1], last.model_copy(update={"content": merged})]
+                )
+            return agent.call(None, history=_fold_prompt(h, p))
+        return agent.call(p, history=h)
+
     return await supervised_run(
-        lambda p, h: agent.call(p, history=h),
+        start,
         prompt,
         history,
         live_key="outo",

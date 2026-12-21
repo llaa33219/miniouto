@@ -12,16 +12,20 @@ directory, so a capture another test wrote can never change which file is the
 
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
 
+import pytest
 import yaml
 from typer.testing import CliRunner
 
 from miniouto.cli import app as root_app
 from miniouto.cli import computer as computer_mod
 from miniouto.storage import settings as settings_store
+from miniouto.tools import bash as bash_tool
 from miniouto.tools.ascii_art import HALF_BLOCK, build_art
+from miniouto.tools.registry import _bash_description
 
 runner = CliRunner()
 
@@ -212,3 +216,54 @@ def test_show_without_any_capture_says_so(tmp_path: Path, monkeypatch) -> None:
     assert result.exit_code == 1
     assert "no screen art yet" in result.output
     assert "Traceback" not in result.output
+
+
+# ── the Bash tool's guidance text ─────────────────────────────────────────────
+
+
+#: What the Bash tool tells the model to do with a background job, as a literal
+#: (the tool does not know the session, so it writes the `<session>` placeholder).
+_NOTIFY_COMMAND = "miniouto message insert --session <session> --kind alarm"
+
+
+def test_bash_description_says_notify_not_poll() -> None:
+    # Regression: the description told the model to start a job and "poll the
+    # log file" — the exact behaviour every bundled style now forbids. A job must
+    # instead end with a `message insert` that alarms the session when it is done.
+    description = _bash_description()
+
+    assert "poll the log" not in description
+    assert "ALWAYS redirect its output (nohup … > /tmp/out.log 2>&1 &)" in description
+    assert "instead of polling" in description
+    assert _NOTIFY_COMMAND in description
+
+
+def test_bash_timeout_error_says_notify_not_poll(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Regression: a timed-out command was told to re-run it "and poll the log
+    # file". Taken from the error a real call raises, so the wording cannot drift
+    # from the text the model actually sees.
+    monkeypatch.setattr(bash_tool, "BASH_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(bash_tool, "PIPE_GRACE_SECONDS", 30.0)
+
+    with pytest.raises(bash_tool.BashError, match=r"Command timed out after 0\.2s") as raised:
+        asyncio.run(bash_tool.bash("echo partial-output; sleep 30"))
+
+    message = str(raised.value)
+    assert "partial-output" in message  # the partial output is still attached
+    assert "poll the log" not in message
+    assert "instead of polling" in message
+    assert _NOTIFY_COMMAND in message
+
+
+def test_bash_orphans_note_says_notify_not_poll(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Regression: the note for a killed pipe-holding child said to redirect it
+    # and "poll the log file" — so the surviving job woke nobody when it ended.
+    monkeypatch.setattr(bash_tool, "PIPE_GRACE_SECONDS", 0.2)
+
+    result = asyncio.run(bash_tool.bash("echo started; sleep 30 & echo shell-done"))
+
+    assert "started" in result and "shell-done" in result
+    note = result.split("<NOTE>", 1)[1]
+    assert "poll the log" not in note
+    assert "instead of polling" in note
+    assert _NOTIFY_COMMAND in note

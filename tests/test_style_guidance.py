@@ -735,3 +735,137 @@ def test_documented_bundle_counts_match_the_shipped_tree() -> None:
         ), (
             f"docs/skills.md: {style} is listed as {line.split('#')[-1].strip()!r}, the bundle ships {count}"
         )
+
+# ── Alarm, reply and Computer guidance: one rule per body, each pinned here ──
+#
+# Four rules were written into the bundled bodies and skills in one pass and
+# pinned by nothing. Each test below names the regression it holds. Body text is
+# whitespace-normalised first: several bodies hard-wrap a command inside its
+# backtick span, so a literal that is one line in one body is three in another.
+
+# Every bundled style, the minimal pair first: `coding` and `default` each have
+# one role body (`subagent`), the detailed families have five, eight and sixteen.
+EVERY_BUNDLED_STYLE = ("default", "coding", *DETAILED_STYLE_FAMILY)
+# the bundles that ship an `agent-communication` skill (`coding` ships only `web-research`)
+AGENT_COMMUNICATION_BUNDLES = DETAILED_STYLE_FAMILY
+# "completion alarm" tied to "response that starts it" in one clause. The `**`
+# and "in the" parts are optional because coding-pro/coding-work bold or repeat
+# them; `default.md`'s outo body says "very response", every other body "same".
+_ALARM_IN_STARTING_RESPONSE = re.compile(
+    r"(?i)completion alarm (?:armed|in the) (?:in the )?(?:\*\*)?(?:in the )?(?:\*\*)?"
+    r"(?:same|very) response that starts it"
+)
+
+
+def _flat(text: str) -> str:
+    """``text`` with every whitespace run collapsed to one space."""
+
+    return re.sub(r"\s+", " ", text)
+
+
+def _every_body(style: str) -> list[tuple[str, str]]:
+    """``("outo", <outo body>)`` then ``(role, <role body>)`` for every role of the style."""
+
+    _, specs = parse_style((BUNDLED_STYLE_DIR / f"{style}.md").read_text(encoding="utf-8"))
+    return [("outo", _body(style)), *[(spec.name, spec.prompt) for spec in specs]]
+
+
+@pytest.mark.parametrize("style", EVERY_BUNDLED_STYLE)
+def test_every_body_arms_the_alarm_in_the_response_that_starts_the_work(style: str) -> None:
+    # Regression: an agent starts a long job, says "I'll run it and wait" with no
+    # alarm armed, and nothing can wake it when the job finishes — the user has
+    # to come back and report that it is done.
+    bodies = _every_body(style)
+    assert len(bodies) >= 2, style  # the outo prompt plus at least one role
+
+    for role, body in bodies:
+        assert _ALARM_IN_STARTING_RESPONSE.search(_flat(body)), (style, role)
+
+
+@pytest.mark.parametrize("style", DETAILED_STYLE_FAMILY)
+def test_every_detailed_role_answers_a_message_in_the_turn_that_read_it(style: str) -> None:
+    # Regression: a role acknowledges another agent's question and defers the
+    # answer to its final report, or ends the turn — so the sender waits for a
+    # message that never arrives. (Only the role bodies carry this rule.)
+    for role, body in _every_body(style)[1:]:
+        _assert_answers_in_the_turn_that_read_it(style, role, body)
+
+
+@pytest.mark.parametrize("style", ("default", "coding"))
+def test_small_styles_answer_a_message_in_the_turn_that_read_it(style: str) -> None:
+    # The same rule, in both bodies of each small style — the outo prompt gets
+    # messages from its `subagent` too, not only the other way round.
+    for role, body in _every_body(style):
+        _assert_answers_in_the_turn_that_read_it(style, role, body)
+
+
+def _assert_answers_in_the_turn_that_read_it(style: str, role: str, body: str) -> None:
+    flat = _flat(body)
+
+    assert "turn that read it" in flat, (style, role)
+    assert "miniouto message insert --session" in flat, (style, role)
+
+@pytest.mark.parametrize("style", ("default", "coding"))
+def test_small_styles_give_the_literal_reply_command_with_their_own_session(style: str) -> None:
+    # Regression: a message names no session of its own, so the receiver has to
+    # compose the reply command — and guesses the wrong session.
+    for role, body in _every_body(style):
+        flat = _flat(body)
+        assert "miniouto message insert --session {this_session} --source <their label>" in flat, (
+            style,
+            role,
+        )
+        assert "`{this_session}`" in flat, (style, role)  # the body teaches the token's meaning
+
+
+@pytest.mark.parametrize("style", AGENT_COMMUNICATION_BUNDLES)
+def test_agent_communication_skill_shows_the_literal_reply_command(style: str) -> None:
+    # Regression: the skill described the reply command in prose, and claimed a
+    # message insert was "the only thing that turns" an idle session — a wake is
+    # what does, and the TUI delivers too. The literal command must be shown.
+    text = _skill(style, "agent-communication")
+
+    assert "Reply with: miniouto message insert --session" in text, style
+    assert "only thing that turns" not in text, style
+
+
+@pytest.mark.parametrize("style", ALL_BUNDLED_STYLES)
+def test_orchestrators_never_use_computer_for_what_a_command_already_does(style: str) -> None:
+    # Regression: a browser is opened to read a page that `curl` fetches. "Prefer
+    # the CLI" was too soft; the body must rule it out outright. (`default.md`
+    # writes "NEVER use it", coding-work "Never use `Computer`".)
+    assert re.search(
+        r"(?i)never use (?:it|`computer`) for anything a command already does",
+        _flat(_body(style)),
+    ), style
+
+
+def test_minimal_coding_names_neither_computer_gui_nor_agent_communication() -> None:
+    # `coding.md` ships only `web-research`: naming a skill the bundle lacks
+    # advertises one the catalog cannot show.
+    for role, body in _every_body("coding"):
+        assert "computer-gui" not in body, role
+        assert "agent-communication" not in body, role
+
+
+@pytest.mark.parametrize("style", ALL_BUNDLED_STYLES)
+def test_computer_gui_skill_description_starts_with_its_read_trigger(style: str) -> None:
+    # Regression: a description that only says what the skill covers reads as a
+    # reference, so the model clicked first and read afterwards. The catalog
+    # line itself must carry the "read BEFORE" trigger.
+    assert _skill_description(style, "computer-gui").startswith("Read this BEFORE"), style
+
+
+@pytest.mark.parametrize("style", AGENT_COMMUNICATION_BUNDLES)
+def test_agent_communication_skill_description_starts_with_its_read_trigger(style: str) -> None:
+    # Regression: a run composed `message insert` without the skill, and so
+    # without its own session in the body or the literal reply command.
+    assert _skill_description(style, "agent-communication").startswith("Read this BEFORE"), style
+
+
+def _skill_description(style: str, name: str) -> str:
+    """The frontmatter ``description`` of a bundled skill — the line the catalog lists."""
+
+    match = re.search(r"(?m)^description: (.+)$", _skill(style, name))
+    assert match, f"{style}/{name}: no description in the frontmatter"
+    return match.group(1).strip()

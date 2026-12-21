@@ -125,7 +125,7 @@ Use `uvx`, not `uv run ruff` — ruff is not in the `[dependency-groups]` in `py
 
 ## Tests
 
-The suite is ~1880 tests and must stay green (`uv run pytest --collect-only -q` prints the exact count):
+The suite is ~2010 tests and must stay green (`uv run pytest --collect-only -q` prints the exact count):
 
 ```bash
 uv run pytest
@@ -163,9 +163,9 @@ Releases are published automatically by `.github/workflows/release.yml`. Push a 
 $EDITOR pyproject.toml
 
 # 2. Commit and tag
-git commit -am "v0.13.3"
-git tag v0.13.3
-git push origin v0.13.3
+git commit -am "v0.13.4"
+git tag v0.13.4
+git push origin v0.13.4
 ```
 
 The workflow triggers on any `v*` tag. It builds the wheel + sdist with `uv build`, then publishes to PyPI using OIDC trusted publishing (no API token in the repo).

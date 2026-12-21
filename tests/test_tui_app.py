@@ -991,6 +991,58 @@ def test_a_mid_turn_message_is_painted_once_after_delivery(
     asyncio.run(body())
 
 
+def test_a_listing_that_raced_the_drain_is_not_delivered_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression (invariant 16, once-only delivery): the listing/signature race.
+
+    `_refresh_inbox` read the listing and THEN re-read the signature from
+    disk. When the wakeup child drained the inbox between those two reads, the
+    cache held the drained message under the now-EMPTY directory's signature
+    — every later poll saw "unchanged" and delivered the one message again,
+    once per tick, forever. The signature is now derived from the listing
+    itself, so it can never describe a directory the listing does not.
+    """
+
+    turns: list[dict[str, Any]] = []
+    session = "app-inbox-raced"
+
+    async def body() -> None:
+        tui_harness.stub_run_chat(monkeypatch, turns)
+        app = ChatTUI()
+        async with app.run_test(size=BOOT) as pilot:
+            await pilot.pause()
+            tui_harness.pin_session(app, session)
+            app._log.remove_children()
+            app._reset_rows()
+            app._logo_shown = False
+            # Given: one message queued
+            inbox.insert(session, "RACED", kind=inbox.USER_KIND)
+            real_list = app._list_inbox_sync
+
+            def list_then_drain(named: str) -> list[dict[str, Any]]:
+                # The worker lists the message … and the wakeup child's drain
+                # lands BEFORE the worker stores its signature.
+                listed = real_list(named)
+                inbox.drain(named)
+                return listed
+
+            monkeypatch.setattr(app, "_list_inbox_sync", list_then_drain)
+            # When: the worker completes with a listing of an already-drained inbox
+            await app._refresh_inbox(session)
+            assert inbox.pending_count(session) == 0
+            # …and then the poll keeps ticking on the raced cache: a few rounds
+            # let any refresh worker finish, so a cache that would re-deliver
+            # has every chance to
+            for _ in range(5):
+                app._deliver_pending_messages()
+                await pilot.pause(0.01)
+            # Then: nothing was dispatched, and RACED is not mounted as a prompt
+            # row at all — it was drained before any turn could carry it
+            assert turns == [], turns
+            assert not any("RACED" in line for line in tui_harness.composed(app, *BOOT))
+
+    asyncio.run(body())
+
+
 # ── 11. call_from_thread really hops threads ───────────────────────────────
 
 

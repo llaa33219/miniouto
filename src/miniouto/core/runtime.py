@@ -91,6 +91,18 @@ def watchdog_states() -> tuple[Any, Any, dict[str, Any]]:
     return _ACTIVITY_STATE, _PROGRESS_STATE, _LIVE_MESSAGES
 
 
+def live_messages(actor: str = "outo") -> list[co.Message] | None:
+    """The live message list `actor`'s loop was last sent, or None before its first call.
+
+    Held BY REFERENCE (the `BEFORE_LLM_CALL` capture hook published it and the
+    loop keeps mutating it), so what comes back is always current. This is the
+    transcript the model was last handed — what `core.chat` persists when a
+    turn ends without a `Response`, so a cut turn loses nothing the model saw.
+    """
+
+    return _LIVE_MESSAGES.get(actor)
+
+
 def sanitize_history(
     messages: list[co.Message] | None,
     *,

@@ -132,8 +132,10 @@ async def bash(
             + (f"\nPartial output before the kill:\n{partial}" if partial.strip() else "")
             + "\nDo not retry the same command unchanged — split it into "
             "smaller steps or run it in the background with output "
-            "redirected (nohup … > /tmp/out.log 2>&1 &) and poll the log "
-            "file."
+            "redirected (nohup … > /tmp/out.log 2>&1 &) and have the job notify "
+            "you when it finishes instead of polling: end its command with "
+            "`miniouto message insert --session <session> --kind alarm "
+            "--source <label> \"<what finished, where the output is>\"`."
         )
 
     combined = _format_output(out, err, rc, elapsed)
@@ -143,7 +145,10 @@ async def bash(
             "stdout/stderr open, so they were killed after a short grace "
             "period to let this call return. To keep a background process "
             "alive, redirect its output away from the terminal "
-            "(nohup … > /tmp/out.log 2>&1 &) and poll the log file.</NOTE>"
+            "(nohup … > /tmp/out.log 2>&1 &) and have it notify you when it "
+            "finishes instead of polling — end its command with "
+            "`miniouto message insert --session <session> --kind alarm "
+            "--source <label> \"<what finished, where the output is>\"`.</NOTE>"
         )
     return _truncate(combined, MAX_OUTPUT_BYTES)
 

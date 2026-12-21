@@ -18,6 +18,8 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -41,6 +43,37 @@ def _dead_pid() -> int:
     proc = _REAL_POPEN(["true"], stdin=subprocess.DEVNULL)
     proc.wait()
     return proc.pid
+
+
+def _zombie() -> subprocess.Popen[bytes]:
+    """A SIGKILLed child that is deliberately NOT reaped — kernel state `Z`.
+
+    `os.kill(pid, 0)` still succeeds for it and `/proc/<pid>/stat` is still
+    readable, so a pid probe alone keeps a marker naming it "live". The caller
+    MUST reap it in a `finally` and keep the `Popen` referenced until then
+    (see `tests/test_spawn_state.py:_zombie`).
+    """
+
+    proc = _REAL_POPEN([sys.executable, "-c", "import time; time.sleep(60)"], stdin=subprocess.DEVNULL)
+    proc.kill()
+    # NEVER `proc.poll()` here: that is `waitpid(WNOHANG)`, which REAPS a child
+    # that has already exited — it would dissolve the very zombie being waited
+    # for. `/proc` alone decides.
+    deadline = time.monotonic() + 10.0
+    while True:
+        try:
+            stat_text = Path(f"/proc/{proc.pid}/stat").read_text(encoding="utf-8")
+            state = stat_text[stat_text.rindex(")") + 2 :].split()[0]
+        except OSError:
+            pytest.fail("the SIGKILLed child was reaped by something else before it was seen")
+        except (ValueError, IndexError):
+            state = ""
+        if state == "Z":
+            return proc
+        if time.monotonic() > deadline:
+            proc.wait()
+            pytest.fail("the SIGKILLed child did not become a zombie")
+        time.sleep(0.01)
 
 
 @pytest.fixture(autouse=True)
@@ -287,6 +320,57 @@ def test_status_commands_settle_dead_and_recycled_markers_to_error() -> None:
         assert marker is not None and marker.status == "error" and marker.finished is not None
     live_marker = spawn_state.read_marker(spawn_state.marker_path("wake-20260101-000001-aaaaaa"))
     assert live_marker is not None and live_marker.status == "running"
+
+
+def test_status_commands_do_not_list_a_zombie_owner_or_wake() -> None:
+    """A force-killed, unreaped process is not "awake", whichever surface asks.
+
+    `os.kill(pid, 0)` succeeds for a zombie and its `/proc` start time is still
+    readable, so markers naming one pass the pid probe AND the identity check
+    alike. Both markers below therefore carry the zombie's REAL start time —
+    only the thread rule can reject them. Alongside them sits a genuinely live
+    wake, so the listing is proven to filter rather than come back empty.
+    """
+
+    # Given: one SIGKILLed unreaped child, an owner marker and a wake marker
+    # naming it (both with its true start time), and one live wake
+    proc = _zombie()
+    try:
+        start = spawn_state.process_start_time(proc.pid)
+        assert isinstance(start, int)  # a zombie's start time IS readable
+        path = _owner("killed", proc.pid, kind=owner.TUI)
+        path.write_text(
+            json.dumps({**json.loads(path.read_text(encoding="utf-8")), "start_time": start}),
+            encoding="utf-8",
+        )
+        _wake("wake-20260101-000002-bbbbbb", "waking", proc.pid, pid_start_time=start)
+        _wake("wake-20260101-000001-aaaaaa", "waking", _live_pid())
+
+        # When: every status surface runs — `status` (whole install), the
+        # session whose wake died, and the session whose owner died
+        surfaces = (
+            (["status"], ["wake-20260101-000001-aaaaaa"]),
+            (["session", "status", "waking"], ["wake-20260101-000001-aaaaaa"]),
+            (["session", "status", "killed"], []),  # no wake belongs to this one
+        )
+        for argv, live_wake_ids in surfaces:
+            result = runner.invoke(cli_app, argv)
+            assert result.exit_code == 0
+            doc = _load(result)
+
+            # Then: the zombie is listed NOWHERE, and the live wake still is
+            # wherever it belongs — the listing filters, it does not just empty
+            assert [row["id"] for row in doc["wakes"]] == live_wake_ids
+            if "owner" in doc:
+                assert doc["owner"] is None
+            else:
+                assert doc["owners"] == []
+
+        # And: the zombie's running marker settled to `error`
+        settled = spawn_state.read_marker(spawn_state.marker_path("wake-20260101-000002-bbbbbb"))
+        assert settled is not None and settled.status == "error" and settled.finished is not None
+    finally:
+        proc.wait()  # reap: never leak a zombie out of the suite
 
 
 def test_session_status_hides_a_wake_that_belongs_to_another_session() -> None:

@@ -703,19 +703,35 @@ _STDERR_SOURCE_ECHO_RE = re.compile(
 )
 
 
-def _inbox_signature(session: str) -> tuple[int, int] | None:
-    """The inbox directory's ``(mtime_ns, size)`` — None when it is absent.
+def _inbox_signature(session: str) -> tuple[str, ...] | None:
+    """The exact set of message files — None when the inbox directory is absent.
 
-    A message insert REPLACES a file inside the directory, which updates
-    the directory's own mtime — that is the cheap change signal the 1 s
-    poll reads before ever spending a subprocess on ``message list``.
+    The sorted names of the ``*.json`` entries in the session's inbox
+    directory, read by one ``listdir`` before the 1 s poll ever spends a
+    subprocess on ``message list``. It has to be EXACT: the directory's own
+    ``mtime``/``size`` are not — a file inserted and unlinked inside one clock
+    tick leaves the mtime unchanged, so a listing of a drained message was
+    cached as "unchanged" and re-delivered on every tick. ``.tmp`` and ``.bad``
+    files are not messages and are not counted.
     """
 
     try:
-        stat = (paths.INBOX_DIR / session).stat()
+        names = os.listdir(paths.INBOX_DIR / session)
     except OSError:
         return None
-    return (stat.st_mtime_ns, stat.st_size)
+    return _listing_signature(names)
+
+
+def _listing_signature(names: Sequence[str]) -> tuple[str, ...]:
+    """The signature describing exactly these message file names, sorted.
+
+    The ONE definition of what counts as a message file, shared by the disk
+    path (``listdir`` names) and the listing path (``<id>.json`` per listed
+    message) — the two signatures are only comparable because both go through
+    here.
+    """
+
+    return tuple(sorted(name for name in names if name.endswith(".json")))
 
 
 class _SessionTail:
@@ -928,7 +944,7 @@ class ChatTUI:
         the 1 s poll re-delivered it forever — one row and one child per
         second (invariant 16). Counted down on a successful drain.
         """
-        self._inbox_signature: dict[str, tuple[int, int] | None] = {}
+        self._inbox_signature: dict[str, tuple[str, ...] | None] = {}
         self._inbox_cache: dict[str, list[dict[str, Any]]] = {}
         self._last_escape = 0.0
         self._esc_hint: str | None = None
@@ -3355,17 +3371,23 @@ class ChatTUI:
         await self._settle_chat_child(proc)
 
     def _pending_inbox(self, session: str) -> list[dict[str, Any]]:
-        """The session's pending inbox messages: stat-gated, cache-backed.
+        """The session's pending inbox messages: file-set-gated, cache-backed.
 
-        The 1 s poll only shells out when the inbox DIRECTORY changed on
-        disk (mtime_ns/size of the directory itself — an insert replaces a
-        file in it): an idle second costs one stat and returns the cached
-        (usually empty) list, never a subprocess. A CHANGE invalidates the
-        cache and returns a stale-empty marker, and the caller re-runs the
-        delivery from a worker with the fresh CLI listing.
+        The 1 s poll only shells out when the inbox's exact set of message
+        files changed on disk (one ``listdir`` — not a stat of the directory
+        itself, whose mtime a same-tick insert+drain leaves untouched): an
+        idle second returns the cached (usually empty) list, never a
+        subprocess. No inbox directory means nothing can be queued, so that is
+        ``[]`` outright — still no worker. A CHANGE invalidates the cache and
+        returns a stale-empty marker, and the caller re-runs the delivery from
+        a worker with the fresh CLI listing.
         """
 
         signature = _inbox_signature(session)
+        if signature is None:
+            self._inbox_signature.pop(session, None)
+            self._inbox_cache.pop(session, None)
+            return []
         if signature == self._inbox_signature.get(session):
             return self._inbox_cache.get(session) or []
         self._inbox_signature.pop(session, None)
@@ -3376,10 +3398,23 @@ class ChatTUI:
         return []
 
     async def _refresh_inbox(self, session: str) -> None:
-        """List the inbox through the CLI (a worker), then deliver."""
+        """List the inbox through the CLI (a worker), then deliver.
+
+        The signature is DERIVED from the listing just read — never re-read
+        from disk afterwards. Re-reading was the re-delivery bug: when the
+        wakeup child drained the inbox between the listing and that second
+        read, the cache held the drained message under the now-EMPTY
+        directory's signature, every later poll saw "unchanged", and the one
+        message was delivered once per tick, forever. A cached listing now
+        describes exactly the files its signature names: a message drained
+        after this listing makes the signature mismatch, the cache is
+        refreshed, and it is delivered no more.
+        """
 
         messages = await asyncio.to_thread(self._list_inbox_sync, session)
-        self._inbox_signature[session] = _inbox_signature(session)
+        self._inbox_signature[session] = _listing_signature(
+            [f"{message['id']}.json" for message in messages]
+        )
         self._inbox_cache[session] = messages
         if messages:
             self._deliver_pending_messages()
