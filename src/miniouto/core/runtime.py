@@ -760,7 +760,7 @@ def build_runtime(
     next step.
     """
 
-    from .context import make_context_monitor
+    from .context import make_context_monitor, make_window_clamp
     from .reasoning import resolve_reasoning_passthrough
 
     # ---- Slow resolution, hoisted ABOVE `clear_coreouto_state()` ----
@@ -824,11 +824,17 @@ def build_runtime(
     )
 
     # The context monitor resolves the window size once (modelslist, unless a
-    # provider override supplies it) — above the clear, hooked below.
+    # provider override supplies it) — above the clear, hooked below. The
+    # window clamp reads the same now-cached lookups (the window AND the output
+    # cap its gate is derived from), so both cost a dict hit.
     context_monitor = make_context_monitor(
         model=runtime.model,
         session=runtime.session or "default",
         provider_name=runtime.provider_name,
+    )
+    window_clamp = make_window_clamp(model=runtime.model, provider_name=runtime.provider_name)
+    clamp, count_and_clamp, note_usage = (
+        window_clamp if window_clamp is not None else (None, None, None)
     )
 
     # ---- Registry rebuild: pure in-memory from here to the return ----
@@ -878,6 +884,21 @@ def build_runtime(
     # hook below delivers it to the model as a user message.
     if context_monitor is not None:
         co.register_hook(co.ON_ITERATION, context_monitor)
+
+    # The other half of the summary mechanism: the monitor asks at exactly
+    # `window - max_tokens`, which is also where `input + max_tokens` first
+    # overflows — without the clamp the request it just delivered is rejected
+    # before the model can write a line. Three hooks over one per-turn cell:
+    # `note_usage` records the provider's own prompt count (AFTER_LLM_CALL) so
+    # the estimator never under-counts; `clamp` (BEFORE_PROVIDER_CALL) is the
+    # cheap estimator and the gate; `count_and_clamp` (ON_COUNT_TOKENS,
+    # coreouto >= 0.12.5, fired right after `clamp`) pays for the exact count
+    # ONLY once the gate — the monitor's own effective input budget — is
+    # crossed. Registration is pure in-memory (nothing slow runs here).
+    if clamp is not None and count_and_clamp is not None and note_usage is not None:
+        co.register_hook(co.AFTER_LLM_CALL, note_usage)
+        co.register_hook(co.BEFORE_PROVIDER_CALL, clamp)
+        co.register_hook(co.ON_COUNT_TOKENS, count_and_clamp)
 
     # Unconditional (like the repair hook): a job that finished between
     # turns has no other way to reach the model. Registered before the

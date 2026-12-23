@@ -24,7 +24,8 @@ from ..storage import sessions as session_store
 from ..storage.paths import LOG_DIR
 from ..storage.sessions import STATUS_DONE, STATUS_INTERRUPTED
 from . import inbox, providers, repetition, summary
-from .context import get_max_output_tokens
+from .context import CONTEXT_SUMMARY_TRIGGER_PCT, SUMMARY_SOURCE, get_max_output_tokens
+from .error_rules import default_error_handling
 from .events import STREAM_TEXT, STREAM_THINKING, EventSink, LoopEvent, NullSink, StreamKind
 from .runtime import (
     WATCHDOG_MAX_WAKEUPS,
@@ -648,6 +649,8 @@ def _run_chat_prepared(opts: ChatOptions, sink: _RecordingSink) -> str:
     finally:
         sink.end_working()
 
+    _raise_on_terminated(session_name, response, opts, sink, core_msgs, persister)
+
     final = response.content
     _finish_turn(session_name, response, opts, sink, status=STATUS_DONE, assistant=final)
     sink.emit_final_answer(final, session_name)
@@ -738,6 +741,96 @@ def _finish_turn(
         )
     except Exception:
         pass  # persistence must never mask the turn's real outcome
+
+
+# The `terminate` rules that mean "the conversation no longer fits the window".
+# Derived from `error_rules` itself rather than restated here, so the set can
+# never drift from the rules coreouto actually matches. The discriminator is
+# the rule's `content_contains` — the provider error text it keys on, a machine
+# field (`context_length_exceeded` for openai, `context` for anthropic) — never
+# the human-readable message, which could mention context for any reason. Auth,
+# permission, model-not-found, safety and body-too-large terminates are
+# deliberately absent: a summary recovers none of them.
+def _context_overflow_messages() -> frozenset[str]:
+    messages: set[str] = set()
+    for api_format in ("openai", "openai-response", "anthropic", "google"):
+        for rule in default_error_handling(api_format):
+            matched_on = (rule.content_contains or "").lower()
+            if rule.reaction == "terminate" and "context" in matched_on:
+                messages.add(rule.message)
+    return frozenset(messages)
+
+
+_CONTEXT_OVERFLOW_MESSAGES = _context_overflow_messages()
+
+
+def _raise_on_terminated(
+    session_name: str,
+    response: Any,
+    opts: ChatOptions,
+    sink: _RecordingSink,
+    core_msgs: list[co.Message] | None,
+    persister: _TurnPersister,
+) -> None:
+    """Turn a provider `terminate` response into a failed turn, or do nothing.
+
+    A `stop_reason` of `"failed"` is coreouto's terminate branch (and the
+    openai-response `failed` status): the provider refused the request and the
+    loop ended WITHOUT raising. The other non-`finish` reasons (`max_tokens`,
+    `refusal`, `content_filter`, ...) are the model's own answer cut short by
+    a provider limit — that partial text IS what the model said, so those turns
+    stay `done` exactly as before.
+
+    A context overflow additionally gets ONE summary request in the session
+    inbox (`core/summary.build_summary_request`, the same machinery the context
+    monitor uses): the turn is over, but the session's next run opens with a
+    recovery path instead of silence. The harness still rewrites nothing — the
+    request only ASKS (invariant 21), and the turn still fails.
+    """
+
+    if getattr(response, "stop_reason", None) != "failed":
+        return
+
+    rule_message = response.content or ""
+    sink.end_working()
+    # Record-only (not emitted live — the caller renders its own error line)
+    # so a session reload shows why the turn ended.
+    sink.events.append(
+        LoopEvent(
+            actor="miniouto", kind="error",
+            text=f"{ProviderTerminatedError.__name__}: {rule_message}",
+        ).to_dict()
+    )
+    if rule_message in _CONTEXT_OVERFLOW_MESSAGES:
+        # The same courtesy rule as the context monitor: a broken inbox must
+        # not mask the provider failure this turn is already reporting.
+        with suppress(Exception):
+            inbox.insert(
+                session_name,
+                summary.build_summary_request(
+                    session=session_name,
+                    # No figures: the provider rejected the request, so there
+                    # is no usage reading to report. The threshold percentage
+                    # stands in — the budget IS what this turn exceeded — and
+                    # `build_summary_request` drops the token parenthetical
+                    # rather than rendering it with a hole.
+                    pct=CONTEXT_SUMMARY_TRIGGER_PCT,
+                    window_tokens=None,
+                    used_tokens=None,
+                    summary_dir=summary.summary_dir_for(session_name),
+                ),
+                kind=inbox.ALARM_KIND,
+                source=SUMMARY_SOURCE,
+            )
+    _finish_turn(
+        session_name, None, opts, sink,
+        status=STATUS_INTERRUPTED,
+        history=_interrupted_history(opts.prompt, core_msgs),
+    )
+    persister.close()
+    exc = ProviderTerminatedError(rule_message)
+    _dump_failure_diagnostics(exc, session_name, quiet=opts.quiet_diagnostics)
+    raise exc
 
 
 async def _run_with_watchdog(
@@ -1644,6 +1737,28 @@ def _validate_tool_call_args(name: str, arguments: Any) -> None:
 
 class ToolCallArgsError(Exception):
     pass
+
+
+class ProviderTerminatedError(Exception):
+    """A provider error rule ended the turn: the provider refused, and won't recover.
+
+    coreouto's `terminate` reaction does NOT raise — it returns
+    `Response(content=rule.message, stop_reason="failed")`, so without this
+    check the rule's error text would be stored as the turn's assistant answer
+    with `status=done`, the failure log would never be written, and the CLI
+    would exit 0. Raising is what routes it through the path every other failed
+    turn takes: `status=interrupted`, the failure diagnostics, and the CLI's
+    exception → `status: error` → exit 1.
+
+    `rule_message` is the terminate rule's own text, kept separate from the
+    rendered message so a caller can classify the failure (a context overflow
+    gets a summary request; an auth failure does not).
+    """
+
+
+    def __init__(self, rule_message: str) -> None:
+        super().__init__(rule_message)
+        self.rule_message = rule_message
 
 
 def _short_arg_summary(name: str, args: dict[str, Any]) -> str:

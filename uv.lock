@@ -353,14 +353,14 @@ wheels = [
 
 [[package]]
 name = "coreouto"
-version = "0.11.3"
+version = "0.12.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ff/15/207e41f49d3e0c156e9240831e47f01210a61d4a3d6d50a31cc7fb13a0f6/coreouto-0.11.3.tar.gz", hash = "sha256:dea25d39915476e5c8db37192576323bd0a627b2a80a5acef0d9084be2ee9fa9", size = 124766, upload-time = "2026-09-20T13:07:22.839Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8b/48/94de06038c8e4a652c96fc6f27b975e79cd0524b761e448c747f3415538e/coreouto-0.12.5.tar.gz", hash = "sha256:f142d39d4c6cc1785f13e64a9bfd261bf72c35dfe87953bbda937e28af2b7aca", size = 171012, upload-time = "2026-12-22T14:29:35.563Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/31/4e/4f1f95301ad3f33433edfa3aabc23d5cc90a67437786bdae4bea83fff0a0/coreouto-0.11.3-py3-none-any.whl", hash = "sha256:1a0dd3c43a5d76d8ecdf09cd09ad56c7c52542f2d18842a7caaa26b7b1a7e015", size = 39547, upload-time = "2026-09-20T13:07:21.601Z" },
+    { url = "https://files.pythonhosted.org/packages/81/46/afc4b2a90e2d17b2840da1084a2f00ab7ced054e9257293d4953794edfb2/coreouto-0.12.5-py3-none-any.whl", hash = "sha256:d741e9ba440865d53a0201b24503770acac49fd2bdcaceb6f089a36c65c018d9", size = 54413, upload-time = "2026-12-22T14:29:34.115Z" },
 ]
 
 [package.optional-dependencies]
@@ -368,6 +368,8 @@ all = [
     { name = "anthropic" },
     { name = "google-genai" },
     { name = "openai" },
+    { name = "typesafe-sdk", version = "0.7.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "typesafe-sdk", version = "0.7.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
 ]
 
 [[package]]
@@ -739,7 +741,7 @@ wheels = [
 
 [[package]]
 name = "miniouto"
-version = "0.13.4"
+version = "0.13.5"
 source = { editable = "." }
 dependencies = [
     { name = "coreouto", extra = ["all"] },
@@ -765,7 +767,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "coreouto", extras = ["all"], specifier = ">=0.11.3" },
+    { name = "coreouto", extras = ["all"], specifier = ">=0.12.5" },
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "packaging", specifier = ">=23.0" },
     { name = "py-vwayland", specifier = ">=0.1.0" },
@@ -1415,6 +1417,54 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/16/f7/57713ba479fd405eb76de31404b2c744c289e336b2d999511ebf51e496f7/typer-0.27.2.tar.gz", hash = "sha256:269b7eb9d3c202ca84b4bc9618cb04ebb43d3d4d1e567e4c768607232c05f945", size = 204045, upload-time = "2026-08-28T10:26:55.046Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/dc/bf/205d0004930ede8f542fb58f601526fccf4ae7626075ca1e6c4de5d3d652/typer-0.27.2-py3-none-any.whl", hash = "sha256:b3a5fc4342d5fc8fda8fc3010b1cf117e9249aab7fae800c2eff62fd3842d97d", size = 123130, upload-time = "2026-08-28T10:26:53.752Z" },
+]
+
+[[package]]
+name = "typesafe-sdk"
+version = "0.7.5"
+source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "python_full_version < '3.11'",
+]
+dependencies = [
+    { name = "anyio" },
+    { name = "httpx2" },
+    { name = "packaging" },
+    { name = "pydantic" },
+    { name = "pydantic-core" },
+    { name = "tenacity" },
+    { name = "truststore", marker = "sys_platform != 'emscripten'" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/26/4d/383aa14f4cfe5fb41023ea1cab52d7f79cc31ab200ee7314317cf89db744/typesafe_sdk-0.7.5.tar.gz", hash = "sha256:1eeeb0dc80a7161d84896db42a5016dc0a7c8872fa16540b70163e5357b6d398", size = 34152, upload-time = "2026-10-14T21:21:42.837Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/1c/f6/bee4c3b49570c2d312057c9e37c1446cf37eb1b86bf5872f7a797e803326/typesafe_sdk-0.7.5-py3-none-any.whl", hash = "sha256:967a8b61494d536abb55ee3f3a2b10e81685cb6baad6ccdcab588bdc6c9b86d2", size = 49948, upload-time = "2026-10-14T21:21:41.337Z" },
+]
+
+[[package]]
+name = "typesafe-sdk"
+version = "0.7.6"
+source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "python_full_version >= '3.14' and sys_platform == 'emscripten'",
+    "python_full_version >= '3.14' and sys_platform != 'emscripten'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'emscripten'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'emscripten'",
+    "python_full_version == '3.11.*'",
+]
+dependencies = [
+    { name = "anyio" },
+    { name = "httpx2" },
+    { name = "packaging" },
+    { name = "pydantic" },
+    { name = "pydantic-core" },
+    { name = "tenacity" },
+    { name = "truststore", marker = "sys_platform != 'emscripten'" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c0/79/a97acbe27941c8d07c69d3e86bc23621bc48f417d40d78d32efc0d61394e/typesafe_sdk-0.7.6.tar.gz", hash = "sha256:f2d9757bee46f7435c405ecb5763344b14daecd5043f176eac291a8b5ca33609", size = 34224, upload-time = "2026-11-25T10:50:27.02Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7b/db/0aacea030d67eaa83fc7bf2ade814377794f7901c831677b651587d56014/typesafe_sdk-0.7.6-py3-none-any.whl", hash = "sha256:a558ed92367a1ff6bac9c69e072e845f730515cbd604e383da879b5b4a16371b", size = 50000, upload-time = "2026-11-25T10:50:25.853Z" },
 ]
 
 [[package]]
