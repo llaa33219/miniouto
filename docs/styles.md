@@ -152,7 +152,7 @@ The six bundled templates live in `src/miniouto/default_style/`. They are seeded
 | `coding-pro.md` | ~58 KB | "**pro**" — senior staff engineer orchestrator | **Aggressive** (with a delegate-vs-DIY decision framework) | 9 |
 | `coding-work.md` | ~82 KB | "**coding-work**" — pragmatic senior engineer orchestrator | **Aggressive but proportionate** (one subagent per slice, one reviewer when warranted) | 11 |
 | `coding-ultra.md` | ~129 KB | "**ultra**" — relentless MAX-mode execution orchestrator | **Aggressive** (layered subagent fan-out, best-of-N editors, multi-focus review) | 21 |
-| `coding-simple.md` | ~195 KB | **coding-simple** — an engineer with the whole manual and no schedule | **Manual** (every mechanism, no when-to-use policy) | 6 |
+| `coding-simple.md` | ~111 KB | **coding-simple** — an engineer with the whole manual and no schedule | **Manual** (every mechanism, no when-to-use policy) | 6 |
 
 `coding-pro.md`, `coding-work.md`, and `coding-ultra.md` include explicit guidance on when and how to delegate, taught entirely as **Bash recipes** (`miniouto chat "<brief>" --style {style} --role <tag> --pm {subagent_pm} [--bg --alarm-session {this_session}] --return` — the tokens expand per run, see [Dynamic tokens](#dynamic-tokens)); `default.md` and `coding.md` compress the same mechanic to one or two lines.
 
@@ -206,7 +206,7 @@ Each token renders a **plain list** — the `# Available Skills` header, its rea
 | `coding-work.md` | 48677 → 49512 | **+835** (+1.7%) | 12 skills · 144 016 B (140 KiB) · 1930 lines |
 | `coding-pro.md` | 37881 → 37534 | **−347** (−0.9%) | 10 skills · 136 649 B (133 KiB) · 1878 lines |
 | `coding-ultra.md` | 68809 → 62164 | **−6645** (−9.7%) | 22 skills · 212 338 B (207 KiB) · 3079 lines |
-| `coding-simple.md` | 57188 (manual, no before/after split) | — | 6 skills · 106 807 B (104 KiB) · 1273 lines |
+| `coding-simple.md` | 38554 (manual, no before/after split) | — | 6 skills · 106 807 B (104 KiB) · 1273 lines |
 
 Read this honestly: the per-turn prompt did **not** get uniformly shorter. `coding.md` and `coding-work.md` **grew**, because the triggers naming the skills are longer than the text they replaced (and the body's Style skills paragraph now also injects the bundle's catalog lines — the `name`+`description` of each bundled skill, about 0.4 KB for `coding`, 0.8 KB for `default`, 3.2 KB for `coding-work`, 4.6 KB for `coding-pro`, 9.0 KB for `coding-ultra`). `coding-pro.md` shrank only slightly because ~84% of it is on the keep list. The real gain is the other column: **65 skills — 784 714 bytes (766 KiB) of SKILL.md, 11055 lines — are now read only when a task calls for them** instead of being either absent (the bodies never held this much detail) or paid for on every turn. `coding-work.md`'s line count did drop 425 → 370 and `coding-ultra.md`'s 733 → 538.
 
@@ -411,7 +411,7 @@ are decided autonomously). It requires the following behaviors:
 
 ### `coding-simple.md`: every capability, no schedule
 
-A manual, not a schedule (~195 KB; outo body 57,188 characters before token expansion, with an 18-role roster). Persona: **coding-simple** — an engineer with the whole manual and no schedule. It is the union of `coding-work`'s and `coding-ultra`'s capabilities and mechanisms, rewritten to state how each mechanism works and **nothing about when to use it**: no size ladder, no delegation mandate, no question policy, no skill read-triggers, no Computer gate, and no ordered layer sequence. The model reads the manual and decides; a huge task and a one-line task are equally workable.
+A manual, not a schedule (~111 KB; outo body 38,554 characters before token expansion, with an 18-role roster). Persona: **coding-simple** — an engineer with the whole manual and no schedule. It is the union of `coding-work`'s and `coding-ultra`'s capabilities and mechanisms, rewritten to state how each mechanism works and **nothing about when to use it**: no size ladder, no delegation mandate, no question policy, no skill read-triggers, no Computer gate, and no ordered layer sequence. The model reads the manual and decides; a huge task and a one-line task are equally workable.
 
 - **18-role roster** (18 top-level named role tags, plus the outo body): `file-picker`, `code-searcher`, `directory-lister`, `researcher`, `researcher-docs`, `researcher-web`, `thinker`, `deep-thinker`, `plan-architect`, `context-pruner`, `commander`, `editor`, `code-reviewer`, `reviewer`, `spec-checker`, `validator`, `doc-writer`, `doc-reviewer`.
 - **Bundled skills (6)** — `agent-communication`, `computer-gui`, `delegation-mechanics`, `git-commit-craft`, `plan-authoring`, `project-workspace` (106,807 bytes across the 6 `SKILL.md` files, 1,273 lines). The bundle is seeded to `~/.miniouto/skills/coding-simple-skills/skills/` and named by `{skills:{miniouto-home}/skills/coding-simple-skills/skills}` in every body.
