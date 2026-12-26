@@ -6,6 +6,7 @@ import asyncio
 import atexit
 import concurrent.futures
 import re
+import signal
 import threading
 import time
 import traceback
@@ -417,18 +418,38 @@ def run_chat(opts: ChatOptions, sink: EventSink | None = None) -> str:
     `NullSink` that swallows everything — useful for tests.
     """
 
+    # A process launched as a background job (`chat ... &` without job
+    # control, `nohup`, a launcher with SIGINT ignored) inherits SIGINT set to
+    # SIG_IGN across exec — Python never overrides an inherited SIG_IGN. Then
+    # the TUI's ESC-ESC SIGINT (and Ctrl-C in a non-interactive shell) is
+    # dropped by the kernel: the child never interrupts and stays `busy`.
+    # Claim default_int_handler while this process is on the main thread so
+    # SIGINT always raises KeyboardInterrupt; restored on the way out. (A
+    # non-main caller — e.g. a TUI worker thread — cannot set signal handlers
+    # and leaves the disposition alone.)
+    sigint_reset = False
+    if (
+        threading.current_thread() is threading.main_thread()
+        and signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+    ):
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        sigint_reset = True
     raw_sink = sink if sink is not None else NullSink()
     sink = _RecordingSink(raw_sink)
 
     try:
-        return _run_chat_prepared(opts, sink)
-    except Exception:
-        # Hooks are global and close over THIS turn's sink and persister.
-        # A send that dies while resolving the runtime (provider deleted
-        # mid-session, a malformed style) would otherwise leave the
-        # previous turn's hooks registered against the new process state.
-        providers.clear_coreouto_state()
-        raise
+        try:
+            return _run_chat_prepared(opts, sink)
+        except Exception:
+            # Hooks are global and close over THIS turn's sink and persister.
+            # A send that dies while resolving the runtime (provider deleted
+            # mid-session, a malformed style) would otherwise leave the
+            # previous turn's hooks registered against the new process state.
+            providers.clear_coreouto_state()
+            raise
+    finally:
+        if sigint_reset:
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
 
 
 def _run_chat_prepared(opts: ChatOptions, sink: _RecordingSink) -> str:

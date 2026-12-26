@@ -351,6 +351,29 @@ def test_a_sigint_racing_a_tool_result_stops_the_turn_before_persisting(
         _kill(child)
 
 
+def test_a_sigint_works_when_the_process_inherited_sig_ign(tmp_path: Path) -> None:
+    # Given: a child whose launcher left SIGINT ignored (a shell background job
+    # `miniouto chat ... &` without job control, `nohup`, or a non-interactive
+    # launcher that never resets SIGINT). Python keeps an inherited SIG_IGN, so
+    # a naive SIGINT is dropped by the kernel and the TUI turn stays busy.
+    child_src = _SIGINT_CHILD.replace(
+        'session = "itoh-sigint"',
+        'import signal as _sig\n_sig.signal(_sig.SIGINT, _sig.SIG_IGN)\nsession = "itoh-sigint"',
+    )
+    child = _write_child(tmp_path, child_src)
+    try:
+        # When: the TUI's stop (SIGINT) arrives while the turn is parked
+        assert _read_until(child, "PARKED"), "the child never reached its LLM call"
+        child.send_signal(signal.SIGINT)
+        out = _read_rest(child)
+
+        # Then: the child still exits on the interrupt and stamps the turn
+        assert "ESCAPED KeyboardInterrupt" in out, out
+        assert "STATUS ['interrupted']" in out, out
+    finally:
+        _kill(child)
+
+
 def _kill(child: subprocess.Popen[bytes]) -> None:
     if child.poll() is None:
         child.kill()
