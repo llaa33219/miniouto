@@ -156,7 +156,7 @@ Build backend: `hatchling`. Wheel packages: `["src/miniouto"]`. The console scri
 
 ## Release
 
-Releases are published automatically by `.github/workflows/release.yml`. Push a tag and CI handles the rest:
+Releases are published automatically by the GitLab CI/CD pipeline in `.gitlab-ci.yml`. Push a `v*` tag to GitLab and the pipeline handles the rest (`origin` is GitLab):
 
 ```bash
 # 1. Bump version in pyproject.toml (keep src/miniouto/__init__.py in sync if it ever diverges)
@@ -168,20 +168,22 @@ git tag v0.13.5
 git push origin v0.13.5
 ```
 
-The workflow triggers on any `v*` tag. It builds the wheel + sdist with `uv build`, then publishes to PyPI using OIDC trusted publishing (no API token in the repo).
+The pipeline triggers on any `v*` tag: the `build` job builds the wheel + sdist with `uv build`, and the `publish` job uploads them with `twine` using OIDC trusted publishing (no API token in the project) — GitLab mints the `PYPI_ID_TOKEN` ID token (audience `pypi`) and twine exchanges it for a short-lived PyPI token.
+
+GitHub (`github.com/llaa33219/miniouto`) is a one-way push mirror of GitLab — push commits and tags to GitLab only; the mirror overwrites diverged refs on GitHub.
 
 ### One-time PyPI setup (trusted publisher)
 
 If this is the first release, register the trusted publisher once on PyPI:
-<https://docs.pypi.org/trusted-publishers/adding-a-publisher/>
+<https://pypi.org/manage/project/miniouto/settings/publishing/>
 
-- PyPI Project Name: `miniouto`
-- Owner: the GitHub user/org that owns this repo
-- Repository name: `miniouto`
-- Workflow filename: `release.yml`
+- Publisher: **GitLab CI/CD**
+- Namespace: `llaa33219`
+- Project name: `miniouto`
+- Top-level pipeline file path: `.gitlab-ci.yml`
 - Environment name: `pypi`
 
-The workflow file already declares `environment: pypi` and `permissions: id-token: write`, so once the publisher is registered the first `git push origin vX.Y.Z` will publish.
+The pipeline already declares `environment: pypi` and `id_tokens: PYPI_ID_TOKEN: aud: pypi`, so once the publisher is registered the first `git push origin vX.Y.Z` publishes.
 
 ### Manual publish (fallback)
 
