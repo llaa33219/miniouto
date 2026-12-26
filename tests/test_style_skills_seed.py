@@ -16,6 +16,7 @@ real ``~/.miniouto`` nor the real bundled skills are ever read or written.
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -138,9 +139,10 @@ def test_unchanged_content_is_not_rewritten(home: Path, bundle: Path) -> None:
     assert target.stat().st_mtime_ns == _PINNED_NS
 
 
-def test_user_added_skills_and_files_are_preserved(home: Path, bundle: Path) -> None:
-    # Given: a bundled skill already seeded, plus the user's own additions: a skill
-    # beside it, a file inside it, and a whole skill root of their own
+def test_bundled_roots_mirror_the_bundle_and_other_roots_survive(home: Path, bundle: Path) -> None:
+    # Given: a bundled skill already seeded, plus additions: a skill and a stray
+    # file under the bundled root, a file inside the bundled skill, and a whole
+    # skill root the bundle does not define
     _write(bundle / "coding-work" / "web-research" / "SKILL.md", _skill_md("web-research", "w"))
     paths.ensure_dirs()
     own = _seeded(home, "coding-work", "my-own-skill") / "SKILL.md"
@@ -149,15 +151,38 @@ def test_user_added_skills_and_files_are_preserved(home: Path, bundle: Path) -> 
     _write(note, "user notes")
     own_root = home / "skills" / "my-style-skills" / "skills" / "x" / "SKILL.md"
     _write(own_root, _skill_md("x", "A skill under a root the bundle does not know."))
+    seeded_root = own.parent.parent
 
     # When: the skeleton is ensured again
     paths.ensure_dirs()
 
-    # Then: every user addition survives verbatim, next to the bundled skill
-    assert _read(own) == _skill_md("my-own-skill", "The user's own skill.")
-    assert _read(note) == "user notes"
+    # Then: additions under the bundled root are removed and its directory stays,
+    # while the root the bundle does not define survives verbatim
+    assert not own.parent.exists()
+    assert not note.exists()
+    assert seeded_root.is_dir()
+    assert sorted(p.name for p in seeded_root.iterdir()) == ["web-research"]
     assert _read(own_root) == _skill_md("x", "A skill under a root the bundle does not know.")
-    assert sorted(p.name for p in own.parent.parent.iterdir()) == ["my-own-skill", "web-research"]
+
+
+def test_a_skill_deleted_from_the_bundle_is_removed_from_the_seed(home: Path, bundle: Path) -> None:
+    # Given: two skills seeded from the bundle, one later deleted from the bundle
+    _write(bundle / "coding-work" / "web-research" / "SKILL.md", _skill_md("web-research", "w"))
+    retired = bundle / "coding-work" / "deep-research"
+    _write(retired / "SKILL.md", _skill_md("deep-research", "d"))
+    _write(retired / "reference" / "notes.md", "notes")
+    paths.ensure_dirs()
+    assert _seeded(home, "coding-work", "deep-research").is_dir()
+    shutil.rmtree(retired)
+
+    # When: the skeleton is ensured again
+    paths.ensure_dirs()
+
+    # Then: the deleted skill is gone from the seed, which still holds the kept one
+    assert not _seeded(home, "coding-work", "deep-research").exists()
+    assert _read(_seeded(home, "coding-work", "web-research") / "SKILL.md") == _skill_md(
+        "web-research", "w"
+    )
 
 
 def test_a_changed_bundle_overwrites_the_seed(home: Path, bundle: Path) -> None:

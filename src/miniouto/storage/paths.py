@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 
 ROOT = Path(os.environ.get("MINIOUTO_HOME") or Path.home() / ".miniouto").expanduser()
@@ -47,11 +48,13 @@ _RENAMED_BUNDLED_STYLES: dict[str, str] = {
 def ensure_dirs() -> None:
     """Create the on-disk skeleton if missing, and refresh bundled defaults.
 
-    Bundled styles and per-style skills are force-refreshed: any installed file
-    matching a bundled asset is overwritten with the current bundled content
+    Bundled styles and per-style skills mirror the bundle: installed files
+    matching a bundled asset are overwritten with the current bundled content
     (only written when the content actually differs, to avoid needless disk
-    churn). User-created styles and skills with names that do not match a
-    bundled asset are left untouched.
+    churn), and stale skills or extra files inside a bundled style's skill root
+    are removed. User-created styles and skill roots the bundle does not define
+    are left untouched. To keep a skill of your own, put it under the project's
+    ``./skills/`` or the global ``~/.agents/skills/``, outside ``~/.miniouto/``.
     """
 
     for p in (
@@ -79,14 +82,15 @@ def ensure_dirs() -> None:
 
 
 def _seed_bundled_skills() -> None:
-    """Seed bundled per-style skills into ``STYLE_SKILLS_DIR``.
+    """Mirror bundled per-style skills into ``STYLE_SKILLS_DIR``.
 
     Maps ``BUNDLED_SKILLS_DIR/<style>/<skill>/...`` to
-    ``STYLE_SKILLS_DIR/<style>-skills/skills/<skill>/...``. Bundled files are
-    written only when absent or when their bytes differ from the bundle; extra
-    skills or files added by the user under the target tree are preserved.
-    Best-effort: missing bundles or OS write errors (e.g. read-only storage)
-    are ignored so ``ensure_dirs()`` stays resilient.
+    ``STYLE_SKILLS_DIR/<style>-skills/skills/<skill>/...``. For a style defined
+    by ``BUNDLED_SKILLS_DIR``, the seeded ``skills/`` root mirrors the bundle:
+    files are written only when absent or when their bytes differ, and stale
+    skills or extra files under it are removed. A skill root the bundle does
+    not define is left untouched. Best-effort: missing bundles or OS errors
+    (e.g. read-only storage) are ignored so ``ensure_dirs()`` stays resilient.
     """
 
     try:
@@ -100,22 +104,41 @@ def _seed_bundled_skills() -> None:
         dest_skills_root = STYLE_SKILLS_DIR / f"{style_dir.name}-skills" / "skills"
         try:
             skill_dirs = sorted(p for p in style_dir.iterdir() if p.is_dir())
+            if dest_skills_root.is_dir() and not dest_skills_root.is_symlink():
+                bundled_names = {p.name for p in skill_dirs}
+                for entry in sorted(dest_skills_root.iterdir()):
+                    if entry.name not in bundled_names:
+                        _remove_entry(entry)
         except OSError:
             continue
         for skill_dir in skill_dirs:
             _sync_skill_dir(skill_dir, dest_skills_root / skill_dir.name)
 
 
+def _remove_entry(path: Path) -> None:
+    """Remove a stale entry without following symlinks; ignore OS errors."""
+
+    try:
+        if path.is_symlink() or not path.is_dir():
+            path.unlink()
+        else:
+            shutil.rmtree(path)
+    except OSError:
+        pass
+
+
 def _sync_skill_dir(src_dir: Path, dest_dir: Path) -> None:
-    """Sync all files under ``src_dir`` into ``dest_dir`` without deleting extras."""
+    """Mirror all files under ``src_dir`` into ``dest_dir``, removing extras."""
 
     try:
         src_files = sorted(p for p in src_dir.rglob("*") if p.is_file())
     except OSError:
         return
 
+    expected: set[Path] = set()
     for src_file in src_files:
         rel = src_file.relative_to(src_dir)
+        expected.add(rel)
         target = dest_dir / rel
         try:
             bundled_bytes = src_file.read_bytes()
@@ -123,6 +146,23 @@ def _sync_skill_dir(src_dir: Path, dest_dir: Path) -> None:
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(bundled_bytes)
+        except OSError:
+            continue
+
+    try:
+        entries = sorted(
+            dest_dir.rglob("*"), key=lambda p: len(p.parts), reverse=True
+        )
+    except OSError:
+        return
+    for entry in entries:
+        rel = entry.relative_to(dest_dir)
+        try:
+            if entry.is_symlink() or not entry.is_dir():
+                if rel not in expected:
+                    entry.unlink()
+            else:
+                entry.rmdir()  # removes only empty directories left behind
         except OSError:
             continue
 

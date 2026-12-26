@@ -134,6 +134,18 @@ def test_expansion_adds_no_section_header_the_body_did_not_write(
     (bundle / "probe-craft" / "SKILL.md").write_text(
         "---\nname: probe-craft\ndescription: the probe way\n---\nbody\n", encoding="utf-8"
     )
+    # The seeded root of a style the PACKAGE defines is mirrored to that style's
+    # bundle, so a scratch `coding-work-skills` root holding a skill the real
+    # `coding-work` bundle lacks would be pruned by the `ensure_dirs()` that
+    # `settings.load()` runs while the `{subagent_pm}` token resolves. Point the
+    # package bundle at a scratch copy that defines `probe-craft`, which is what
+    # this fixture has always meant: "the bundle ships exactly this one skill".
+    pkg = tmp_path / "pkg-skills" / "coding-work" / "probe-craft"
+    pkg.mkdir(parents=True)
+    (pkg / "SKILL.md").write_text(
+        "---\nname: probe-craft\ndescription: the probe way\n---\nbody\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(storage_paths, "BUNDLED_SKILLS_DIR", tmp_path / "pkg-skills")
     monkeypatch.setattr(rt, "INVOCATION_CWD", tmp_path / "project")
     monkeypatch.setattr(skill_store, "SKILLS_DIR", tmp_path / "no-global")
     rt.clear_token_render_caches()
