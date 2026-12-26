@@ -741,7 +741,7 @@ wheels = [
 
 [[package]]
 name = "miniouto"
-version = "0.13.6"
+version = "0.13.7"
 source = { editable = "." }
 dependencies = [
     { name = "coreouto", extra = ["all"] },
