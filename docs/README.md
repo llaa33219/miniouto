@@ -15,7 +15,7 @@ This directory contains a complete reference for the project. Read [`architectur
 | [`storage.md`](./storage.md) | `~/.miniouto/` filesystem layout, TOML/JSON schemas, style/skills storage, and the project-local `./.miniouto/summary/` tree. The persistence layer. |
 | [`core.md`](./core.md) | Chat loop, `RuntimeConfig` resolution, provider construction, context-window management, the explicit summarization + session hand-off, role mode, the inbox alarm hook, watchdogs, the cross-process inbox, spawn liveness markers, session ownership markers and automatic wake. |
 | [`tools.md`](./tools.md) | The Bash + media + Computer + `continue_session` tools — handlers, schemas, multimodal blocks, the `.art` screen-art channel, and why delegation is a Bash command. |
-| [`styles.md`](./styles.md) | Style document format (tag-as-name grammar: `<outo>` + role tags selected by `chat --role`), the five bundled templates. |
+| [`styles.md`](./styles.md) | Style document format (tag-as-name grammar: `<outo>` + role tags selected by `chat --role`), the six bundled templates. |
 | [`skills.md`](./skills.md) | Skill discovery from `./skills/` (project-local) and `~/.agents/skills/`, frontmatter schema, and the bundled per-style skills seeded under `~/.miniouto/skills/<style>-skills/skills/`. |
 | [`modelslist.md`](./modelslist.md) | modelslist (`https://modelslist.blp.sh`) integration: the root provider index, `modelLists source="modelslist"`, the `data` model envelope (`context_length`, `top_provider.max_completion_tokens`, `reasoning_options`), the 300-second cache, supported formats, and the `provider providers/models/add` CLI + TUI add flows. |
 | [`development.md`](./development.md) | Install, build, lint, release, contributing notes, known issues. |
@@ -78,7 +78,8 @@ src/miniouto/
 │   ├── coding-pro.md        # senior staff engineer orchestrator
 │   ├── coding-work.md        # pragmatic senior engineer orchestrator
 │   ├── coding-ultra.md      # MAX-mode execution orchestrator
-│   └── skills/              # per-style skill bundles: <style>/<skill>/SKILL.md (65 skills), seeded to ~/.miniouto/skills/
+│   ├── coding-simple.md     # every capability, no schedule
+│   └── skills/              # per-style skill bundles: <style>/<skill>/SKILL.md (73 skills), seeded to ~/.miniouto/skills/
 ├── tui/                     # EMPTY placeholder (the TUI lives in the cli/tui/ package)
 └── utils/                   # EMPTY placeholder
 ```

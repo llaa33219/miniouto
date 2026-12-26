@@ -18,13 +18,15 @@ All paths are rooted at `~/.miniouto/` and can be overridden via the `MINIOUTO_H
 │   ├── coding.md                 # force-refreshed from src/miniouto/default_style/coding.md
 │   ├── coding-pro.md             # force-refreshed from src/miniouto/default_style/coding-pro.md
 │   ├── coding-work.md             # force-refreshed from src/miniouto/default_style/coding-work.md
-│   └── coding-ultra.md            # force-refreshed from src/miniouto/default_style/coding-ultra.md
-├── skills/                        # BUNDLED per-style skills, seeded + force-refreshed by ensure_dirs() (65 skills)
+│   ├── coding-ultra.md            # force-refreshed from src/miniouto/default_style/coding-ultra.md
+│   └── coding-simple.md           # force-refreshed from src/miniouto/default_style/coding-simple.md
+├── skills/                        # BUNDLED per-style skills, seeded + force-refreshed by ensure_dirs() (73 skills)
 │   ├── default-skills/skills/<skill>/SKILL.md       # from src/miniouto/default_style/skills/default/ (2 skills)
 │   ├── coding-skills/skills/<skill>/SKILL.md        # 1
 │   ├── coding-work-skills/skills/<skill>/SKILL.md   # 19
 │   ├── coding-pro-skills/skills/<skill>/SKILL.md    # 17
-│   └── coding-ultra-skills/skills/<skill>/SKILL.md  # 28
+│   ├── coding-ultra-skills/skills/<skill>/SKILL.md  # 28
+│   └── coding-simple-skills/skills/<skill>/SKILL.md  # 6
 ├── sessions/
 │   └── <name>.json               # conversation history per session
 ├── sessions-index.json           # DERIVED lister index for sessions/ (core of `list_sessions_with_meta`); rebuildable
@@ -471,7 +473,7 @@ The `<outo>` tag is required (or the whole document is treated as the outo promp
 | `INBOX_DIR` | `Path` | `ROOT/inbox` — per-session cross-process message directories |
 | `SPAWN_LOG_DIR` | `Path` | `ROOT/spawn-logs` — one `<id>.json` marker + `<id>.log` per detached `chat --bg` run |
 | `COMPUTER_SCREENS_DIR` | `Path` | `ROOT/computer-screens` — `.art` captures written by the Computer tool's `screen` action |
-| `ensure_dirs() -> None` | function | Create dirs + force-refresh bundled styles + seed the bundled per-style skills (written only when bytes differ; user additions preserved; best-effort) |
+| `ensure_dirs() -> None` | function | Create dirs + force-refresh bundled styles + seed the bundled per-style skills (written only when bytes differ; pruned to mirror the bundle — a skill or file the bundle no longer has is removed from that style's seeded root; best-effort) |
 | `STYLE_SKILLS_DIR` | `Path` | `ROOT/skills` — seed target: `<style>-skills/skills/<skill>/SKILL.md` |
 | `BUNDLED_STYLE_DIR` | `Path` | the in-package `default_style/` (styles + `skills/` bundles); `_RENAMED_BUNDLED_STYLES` maps the 0.8.1 renames `pro`→`coding-pro`, `ultra`→`coding-ultra` |
 | `BUNDLED_SKILLS_DIR` | `Path` | `BUNDLED_STYLE_DIR/skills` — source of the per-style skill bundles (`<style>/<skill>/…`) |
@@ -608,7 +610,7 @@ class SessionData:
 | `clear(name)` | `None` | deletes the file, then drops its entry from the index (best-effort) |
 | `list_sessions()` | `list[str]` | sorted by name |
 | `list_sessions_by_mtime()` | `list[str]` | most recently written first (TUI picker order) |
-| `list_sessions_with_meta()` | `list[(str, str, float)]` | `(name, cwd, mtime)`, mtime-descending. Served from the derived `sessions-index.json` when it matches `sessions/` — same `dir_mtime_ns` AND the same number of `*.json` files — otherwise a direct scan of the session files that rebuilds the index (missing, stale, corrupt or wrong `version`). Never calls `load()` or `ensure_dirs()`, because `load()` calls `ensure_dirs()` and would force-write the five bundled style files — a read-only picker must never write. Missing / unreadable / unparseable files yield `("", 0.0)`. See [`sessions-index.json`](#sessions-indexjson) |
+| `list_sessions_with_meta()` | `list[(str, str, float)]` | `(name, cwd, mtime)`, mtime-descending. Served from the derived `sessions-index.json` when it matches `sessions/` — same `dir_mtime_ns` AND the same number of `*.json` files — otherwise a direct scan of the session files that rebuilds the index (missing, stale, corrupt or wrong `version`). Never calls `load()` or `ensure_dirs()`, because `load()` calls `ensure_dirs()` and would force-write the six bundled style files — a read-only picker must never write. Missing / unreadable / unparseable files yield `("", 0.0)`. See [`sessions-index.json`](#sessions-indexjson) |
 | `_read_index()` | `tuple[dict, int] \| None` | Parse the index; `None` when missing, corrupt, or `version` is not `INDEX_VERSION` |
 | `_write_index(entries, dir_mtime_ns)` | `None` | Atomic index write (tmp suffixed with the pid + `os.replace`); failures are swallowed |
 | `_rebuild_index(dir_mtime_ns)` | `dict` | Full scan of `sessions/*.json` (`_scan_session_file` per file) that refreshes the index; stamped with the `dir_mtime_ns` sampled *before* the scan |

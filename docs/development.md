@@ -304,4 +304,4 @@ Only one place: `src/miniouto/storage/paths.py`. Update the `ROOT` constant to r
 - Don't add new top-level dependencies without discussion. `coreouto`, `typer`, `rich`, `xnano`, `xnano-core`, `xnano-image`, `pydantic`, `httpx`, `packaging`, `tomli-w`, `py-Vwayland` is the entire runtime footprint.
 - Don't refactor while fixing — open separate PRs.
 - If you change a tool's behavior, update the corresponding `_<name>_description` in `tools/registry.py` (the description is what the LLM sees).
-- If you change a style's structure, re-test all five bundled templates for consistency.
+- If you change a style's structure, re-test all six bundled templates for consistency.

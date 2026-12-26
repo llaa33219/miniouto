@@ -20,7 +20,7 @@ A cookbook of real-world examples for every CLI command — flags, output shapes
 
 ## Getting started (first-time setup)
 
-The first `miniouto` invocation (any subcommand) runs `storage/paths.py:ensure_dirs()`, which creates the `~/.miniouto/` skeleton and seeds the five bundled styles automatically. After that you register one provider, set it as default, and you're ready to chat.
+The first `miniouto` invocation (any subcommand) runs `storage/paths.py:ensure_dirs()`, which creates the `~/.miniouto/` skeleton and seeds the six bundled styles automatically. After that you register one provider, set it as default, and you're ready to chat.
 
 **Path A — pull from the modelslist catalog (recommended):**
 
@@ -40,7 +40,7 @@ miniouto provider add DeepSeek --api-key sk-... --default-model deepseek-v4-pro
 # 4. Set as default
 miniouto provider default kimi
 
-# 5. Pick a style (all five bundles are already installed)
+# 5. Pick a style (all six bundles are already installed)
 miniouto style list
 miniouto style set coding
 
@@ -92,7 +92,7 @@ Active style:     coding
 Session:          default
 Storage:          /home/luke/.miniouto
 Providers:        anthropic, openai, my-local
-Styles:           coding, coding-pro, coding-ultra, coding-work, default
+Styles:           coding, coding-pro, coding-simple, coding-ultra, coding-work, default
 Skills:           git-master, frontend
 Sessions:         default, chat-20260702-103045-a1b2c3
 ```
@@ -317,7 +317,7 @@ miniouto provider remove my-local
 A style is a markdown system prompt at `~/.miniouto/style/<name>.md`. It declares one `<outo>` body plus zero or more **role** bodies — each `<name>...</name>` top-level tag is one role, and the tag name IS the role name you pass to `miniouto chat "<brief>" --style <style> --role <tag>` (e.g. `editor`, `file-picker`). A style with no named tags is still fully delegating: `Bash` is always registered, so the `chat` form works — it just has no roles to select. Format details in [`styles.md`](./styles.md).
 
 ```bash
-# Five bundles are pre-installed: default, coding, coding-pro, coding-work, coding-ultra
+# Six bundles are pre-installed: default, coding, coding-pro, coding-work, coding-ultra, coding-simple
 miniouto style list
 #   - coding
 #   - coding-pro

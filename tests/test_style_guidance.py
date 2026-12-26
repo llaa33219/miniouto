@@ -711,20 +711,34 @@ def test_bundled_skills_carry_no_role_persona() -> None:
 
 def test_documented_bundle_counts_match_the_shipped_tree() -> None:
     # docs + AGENTS.md state how many skills each bundle ships. They drift when a
-    # skill is added; this keeps the three numbers honest.
+    # skill is added; this keeps the numbers honest.
+    #
+    # The FIVE ORIGINAL bundles keep the totals the docs have always quoted
+    # ("67 skills in total.", "All 67 bundled skills conform"); `coding-simple` is
+    # the sixth and is counted separately, so the grand total is derived, not
+    # hardcoded — a seventh bundle would otherwise need this test edited.
+    original = ("default", "coding", "coding-work", "coding-pro", "coding-ultra")
+    every = tuple(
+        sorted(p.name for p in BUNDLED_SKILLS_DIR.iterdir() if p.is_dir() and any(p.glob("*/SKILL.md")))
+    )
     counts = {
         style: len([p for p in (BUNDLED_SKILLS_DIR / style).iterdir() if p.is_dir()])
-        for style in ("default", "coding", "coding-work", "coding-pro", "coding-ultra")
+        for style in every
     }
+    original_total = sum(counts[s] for s in original)
     total = sum(counts.values())
     root = BUNDLED_STYLE_DIR.parent.parent.parent
     for doc, needle in (
-        ("AGENTS.md", f"5 style bundles, {total} skills"),
+        ("AGENTS.md", f"{len(every)} style bundles, {total} skills"),
         ("AGENTS.md", f"SKILL.md bundles ({total} skills)"),
-        ("docs/skills.md", f"{total} skills in total."),
-        ("docs/styles.md", f"All {total} bundled skills conform"),
+        ("docs/skills.md", f"{original_total} skills in total."),
+        ("docs/styles.md", f"All {original_total} bundled skills conform"),
     ):
         assert needle in (root / doc).read_text(encoding="utf-8"), f"{doc}: expected {needle!r}"
+    # the sixth bundle's own contribution is stated in the same sentence
+    assert f"ships {total - original_total} more, for {total} skills across six bundles" in (
+        root / "docs" / "skills.md"
+    ).read_text(encoding="utf-8"), "docs/skills.md: the sixth bundle's share is not stated"
     skills_doc = (root / "docs" / "skills.md").read_text(encoding="utf-8")
     for style, count in counts.items():
         line = next(

@@ -41,12 +41,13 @@ In other words, a single `miniouto status` creates the entire `~/.miniouto/` str
 ├── providers.toml         ← created on first provider registration
 ├── settings.toml          ← created on first settings change (the GLOBAL DEFAULT provider)
 ├── session-config/        ← per-session pinned provider trio (one <session>.toml each)
-├── style/                 ← ensure_dirs() auto-copies the five bundles
+├── style/                 ← ensure_dirs() auto-copies the six bundles
 │   ├── default.md
 │   ├── coding.md
 │   ├── coding-pro.md
 │   ├── coding-work.md
-│   └── coding-ultra.md
+│   ├── coding-ultra.md
+│   └── coding-simple.md
 ├── style_repos.toml       ← created on first `style add` (absent initially)
 ├── sessions/              ← empty directory
 └── logs/                  ← failure-<session>.log: diagnostics of failed turns
@@ -699,7 +700,7 @@ miniouto style set my-prompt
 # or write style = "my-prompt" directly into settings.toml
 ```
 
-> Warning: if the file name matches one of the five bundles (default, coding, coding-pro, coding-work, coding-ultra), the next `ensure_dirs()` call **overwrites** it with the bundled content. Custom styles must use a different name.
+> Warning: if the file name matches one of the six bundles (default, coding, coding-pro, coding-work, coding-ultra, coding-simple), the next `ensure_dirs()` call **overwrites** it with the bundled content. Custom styles must use a different name.
 
 ### Method B — fetch from a remote repo (`style add`)
 
