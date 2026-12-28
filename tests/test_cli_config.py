@@ -730,3 +730,32 @@ def test_seed_rejects_a_self_seed(_clean) -> None:
     result = runner.invoke(config_mod.app, ["seed", "--source", "x", "--target", "x"])
     assert result.exit_code == 1
     assert "must differ" in result.output
+
+
+@pytest.mark.parametrize(("provider", "model"), [("", "m"), ("p", "")])
+def test_outo_target_rejects_empty_provider_or_model_without_writing(
+    _clean, provider: str, model: str
+) -> None:
+    # Given: a session pin, global default and provider record already set
+    _install("p", default_model="orig-model")
+    session = _session()
+    session_config.set_fields(session, provider="p", model="orig-model", reasoning="low")
+    settings_store.save(settings_store.Settings(provider="p", model="orig-model", reasoning="low"))
+    pin_before = session_config.read(session)
+    settings_before = settings_store.load()
+    record_before = provider_store.get("p")
+
+    # When: an outo trio with an empty provider or model is set
+    result = runner.invoke(
+        config_mod.app,
+        [
+            "set", "--session", session, "--target", "outo",
+            "--provider", provider, "--model", model, "--reasoning", "",
+        ],
+    )
+
+    # Then: refused, and nothing in the pin, settings or record moved
+    assert result.exit_code != 0
+    assert session_config.read(session) == pin_before
+    assert settings_store.load() == settings_before
+    assert provider_store.get("p") == record_before

@@ -110,13 +110,28 @@ def effective(
 ) -> ProviderConfig:
     """The session's effective config, freezing the default on first use.
 
-    A stored pin is returned as-is. With no pin, the current default is
-    computed, WRITTEN as the pin (so later global changes cannot move
+    A stored pin is returned as-is, except that an ALL-empty outo trio is
+    completed from `default` and saved once. With no pin, the current default
+    is computed, WRITTEN as the pin (so later global changes cannot move
     this session) and returned.
     """
 
     pinned = read(session)
     if pinned is not None:
+        # WHY: pins written only for `style` (or with all three outo keys
+        # cleared) carry no outo trio and would otherwise follow the live
+        # default forever. Complete ONLY the all-empty trio; a single cleared
+        # key still keeps its documented "hand that key back to the default"
+        # meaning.
+        if default is not None and not (pinned.provider or pinned.model or pinned.reasoning):
+            filled = default()
+            pinned = replace(
+                pinned,
+                provider=filled.provider,
+                model=filled.model,
+                reasoning=filled.reasoning,
+            )
+            _save(session, pinned)
         return pinned
     pinned = (default or (lambda: EMPTY))()
     _save(session, pinned)

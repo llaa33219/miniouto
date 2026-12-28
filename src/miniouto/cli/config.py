@@ -234,6 +234,12 @@ def set_cmd(
                 "--target writes the whole trio: pass --provider, --model and --reasoning "
                 "(an empty --reasoning clears it)."
             )
+        # WHY: a half-written outo trio deletes settings.provider/model through
+        # Settings.to_dict(), which kills every later turn of the session. The
+        # subagent trio's empty values are the documented "same as outo" reset
+        # and stay allowed.
+        if target == OUTO and (not provider or not model):
+            _fail("--target writes the whole trio: --provider and --model must be non-empty.")
         if provider and provider_store.get(provider) is None:
             _fail(f"Provider {provider!r} is not configured.")
         _persist_trio(session, target, provider, model, reasoning)

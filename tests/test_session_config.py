@@ -182,3 +182,30 @@ def test_the_default_computed_by_runtime_mirrors_the_global_settings() -> None:
     assert default.model == "probe-model"
     assert default.subagent_model == "sub-model"
     assert default.subagent_reasoning == "high"
+
+
+def test_effective_completes_an_all_empty_outo_trio_from_default() -> None:
+    # Given: a pin whose outo trio is all empty (e.g. a style-only pin)
+    session_config.set_fields("sc-cleared", style="default", subagent_model="keep-sub")
+
+    # When: effective resolves it against a default
+    filled = session_config.effective("sc-cleared", default=_default("model-filled"))
+
+    # Then: the outo trio is completed from default and saved
+    assert (filled.provider, filled.model) == ("probe", "model-filled")
+    saved = session_config.read("sc-cleared")
+    assert (saved.provider, saved.model) == ("probe", "model-filled")
+    assert saved.subagent_model == "keep-sub" and saved.style == "default"
+
+
+def test_effective_leaves_a_pin_with_only_model_empty_untouched() -> None:
+    # Given: a pin whose model alone is empty
+    session_config.set_fields("sc-cleared", provider="probe", reasoning="high")
+    before = session_config.read("sc-cleared")
+
+    # When: effective resolves it against a default
+    result = session_config.effective("sc-cleared", default=_default("model-filled"))
+
+    # Then: only that key hands back to the default — the pin is not rewritten
+    assert result == before
+    assert session_config.read("sc-cleared") == before

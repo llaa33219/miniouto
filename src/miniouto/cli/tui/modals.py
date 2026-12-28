@@ -76,8 +76,8 @@ from .config import (
     _reasoning_choices,
     _reasoning_target,
     _record,
-    _trio,
     _trio_display,
+    resolved_trio,
 )
 from .input import Key, Mouse
 from .nodes import Node, Rect
@@ -1702,7 +1702,11 @@ class ProviderSettingsPopup(Modal):
 
     # ── picking ─────────────────────────────────────────────────────────────
     def _values(self) -> tuple[str, str, str]:
-        return _trio(_effective_config(self._session), self._target.fields)
+        # WHY: a write (Reasoning's on_close, Model's apply) must carry the
+        # resolved trio, never raw empty pin keys that `--target` now refuses
+        # (or that used to wipe `settings.provider`/`model`).
+        outo, subagent = resolved_trio(self._session)
+        return subagent if self._target.inherits else outo
 
     def _apply(self, values: tuple[str, str, str]) -> None:
         """Persist one edit (``config set --target``), then repaint the rows.

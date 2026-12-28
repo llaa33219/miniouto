@@ -23,6 +23,7 @@ import asyncio
 import os
 import threading
 import time
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -41,10 +42,12 @@ from miniouto.cli.tui import (
     ProviderSettingsPopup,
     ThinkingRow,
 )
-from miniouto.cli.tui.input import Mouse
+from miniouto.cli.tui.input import Key, Mouse
 from miniouto.cli.tui.nodes import Rect
 from miniouto.cli.tui.rows import RowStatic
 from miniouto.core import inbox
+from miniouto.storage import providers as provider_store
+from miniouto.storage import session_config
 from miniouto.storage import sessions as session_store
 from miniouto.storage import settings as settings_store
 
@@ -1807,7 +1810,7 @@ def test_the_registered_hooks_reach_the_same_handlers_the_pilot_uses(
         seen_paste: list[Any] = []
         monkeypatch.setattr(app_module, "terminal_size", lambda: (80, 24))
         monkeypatch.setattr(app_module, "_write_terminal", lambda _payload: None)
-        monkeypatch.setattr(app, "handle_key", lambda key: seen_key.append(key) or True)
+        monkeypatch.setattr(app, "handle_key", lambda key, *_a: seen_key.append(key) or True)
         monkeypatch.setattr(app, "_route_mouse", lambda mouse, chain=1: seen_mouse.append(mouse) or True)
         monkeypatch.setattr(app, "inject_paste", lambda text: seen_paste.append(text) or True)
         # Run two frames, and drive the hooks from inside the second one — that
@@ -4280,5 +4283,317 @@ def test_ctrl_home_end_and_shift_page_reach_the_editor_while_input_is_focused() 
             assert app._input.cursor == before
             app.inject_key(tui_module.Key("End"))
             assert app._input.cursor == before
+
+    asyncio.run(body())
+
+
+# ── turn.user tail rendering and log-clear guards ──────────────────────────
+
+
+def _user_rows(app: ChatTUI, text: str) -> list[str]:
+    return [
+        tui_harness.row_text(row)
+        for row in app._window.rows
+        if tui_harness.row_text(row).lstrip() == f"> {text}"
+    ]
+
+
+def test_the_tail_renders_turn_user_the_tui_never_posted() -> None:
+    async def body() -> None:
+        app = ChatTUI()
+        async with app.run_test(size=BOOT) as pilot:
+            await pilot.pause()
+            session = tui_harness.pin_session(app, "app-tail-external-user")
+            # A turn started outside the TUI (no optimistic _post_user row).
+            session_store.begin_turn(session, "external continuation")
+            from miniouto.cli.tui.app import _SessionTail
+
+            tailer = _SessionTail(app, session)
+            tailer.pump()
+            tailer.pump()  # a second pump must not mount it again
+            rows = _user_rows(app, "external continuation")
+            assert len(rows) == 1, [tui_harness.row_text(r) for r in app._window.rows]
+
+    asyncio.run(body())
+
+
+def test_the_tail_does_not_double_render_a_typed_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    turns: list[dict[str, Any]] = []
+
+    async def body() -> None:
+        tui_harness.stub_run_chat(monkeypatch, turns, answer="answer one")
+        app = ChatTUI()
+        async with app.run_test(size=BOOT) as pilot:
+            await pilot.pause()
+            tui_harness.pin_session(app, "app-tail-typed-user")
+            app._input.text = "typed once only"
+            await pilot.press("enter")
+            await tui_harness.settle_until(
+                pilot, lambda: bool(turns) and not app._busy
+            )
+            assert len(_user_rows(app, "typed once only")) == 1, [
+                tui_harness.row_text(r) for r in app._window.rows
+            ]
+
+    asyncio.run(body())
+
+
+def test_log_clearing_paths_refuse_during_a_running_turn() -> None:
+    from miniouto.cli.tui.modals import SelectionModal
+
+    async def body() -> None:
+        app = ChatTUI()
+        async with app.run_test(size=BOOT) as pilot:
+            await pilot.pause()
+            session = tui_harness.pin_session(app, "app-clear-guard")
+            other = "app-clear-guard-other"
+            session_store.create(other)
+            session_store.begin_turn(session, "keep this prompt visible")
+            app._post_user("keep this prompt visible")
+            before = [tui_harness.row_text(r) for r in app._window.rows]
+            app._busy = True
+            app._cancel_event = threading.Event()
+
+            await pilot.press("ctrl+l")
+            app._new_session()
+            app._open_session_picker()
+            assert isinstance(app.screen, SelectionModal)
+            app.screen.dismiss(other)
+            await pilot.pause()
+            app._open_session_picker()
+            app.screen.dismiss("__new__")
+            await pilot.pause()
+
+            after = [tui_harness.row_text(r) for r in app._window.rows]
+            assert any("keep this prompt visible" in t for t in after), after
+            # Only the four refusal notices were appended; nothing was cleared.
+            expected_notices = [
+                "[a turn is running — stop it (esc esc) before clearing]",
+                "[a turn is running — stop it (esc esc) before starting a new session]",
+                "[a turn is running — stop it (esc esc) before switching sessions]",
+                "[a turn is running — stop it (esc esc) before switching sessions]",
+            ]
+            assert after[len(before):] == expected_notices, after
+            assert app._session_name == session
+            # An idle app can still clear.
+            app._busy = False
+            app.action_clear_log()
+            assert app._log.rows == []
+
+    asyncio.run(body())
+
+
+def test_esc_press_timestamps_survive_starved_handler_runs() -> None:
+    async def body() -> None:
+        app = ChatTUI()
+        async with app.run_test(size=BOOT) as pilot:
+            await pilot.pause()
+            tui_harness.pin_session(app, "app-esc-starved")
+            app._busy = True
+            app._cancel_event = threading.Event()
+            base = time.monotonic()
+            # The second handler runs 2.2 s after the first (starved loop),
+            # past the 2 s window, while the presses were 0.1 s apart.
+            app.handle_key(Key("Esc"), pressed_at=base)
+            time.sleep(2.2)
+            app.handle_key(Key("Esc"), pressed_at=base + 0.1)
+            assert app._cancel_event.is_set(), "close presses did not stop the turn"
+
+    asyncio.run(body())
+
+
+def test_handoff_mounts_one_marker_and_shows_continuation_user_row() -> None:
+    from miniouto.cli.tui.app import _SessionTail
+
+    async def body() -> None:
+        app = ChatTUI()
+        async with app.run_test(size=BOOT) as pilot:
+            await pilot.pause()
+            old = tui_harness.pin_session(app, "app-ho-old")
+            new = "app-ho-new"
+            session_store.create(new)
+            marker = f"------summary → {new}------\nsummary: /tmp/sum"
+            # The CLI appends the marker turn to the OLD session and the new
+            # turn (user = continuation text, drained from inbox) to NEW.
+            data = session_store.load(old)
+            data.turns.append(
+                session_store.TurnRecord(
+                    user="",
+                    events=[{"actor": "outo", "kind": "handoff", "text": marker}],
+                    status=session_store.STATUS_DONE,
+                )
+            )
+            session_store.save(old, data)
+            tailer = _SessionTail(app, old)
+            tailer.pump()
+            app._apply_handoff(new, "/tmp/sum")
+            # The CLI runs the new session's first turn after the transition.
+            session_store.begin_turn(new, "continue from the summary")
+            session_store.finish_turn(new, assistant="continuing")
+            # The new session's tailer renders its first turn's turn.user.
+            _SessionTail(app, new).pump()
+            await pilot.pause()
+
+            texts = [tui_harness.row_text(r) for r in app._window.rows]
+            markers = [t for t in texts if "summary → app-ho-new" in t]
+            assert len(markers) == 1, texts
+            assert len(_user_rows(app, "continue from the summary")) == 1, texts
+
+    asyncio.run(body())
+
+
+def test_handoff_into_a_non_empty_session_mounts_no_historical_user_rows() -> None:
+    from miniouto.cli.tui.app import _SessionTail
+
+    async def body() -> None:
+        app = ChatTUI()
+        async with app.run_test(size=BOOT) as pilot:
+            await pilot.pause()
+            tui_harness.pin_session(app, "app-ho-nonempty-old")
+            new = "app-ho-nonempty-new"
+            session_store.create(new)
+            session_store.begin_turn(new, "historical prompt one")
+            session_store.finish_turn(new, assistant="one")
+            session_store.begin_turn(new, "historical prompt two")
+            session_store.finish_turn(new, assistant="two")
+
+            app._apply_handoff(new, "/tmp/sum")
+            session_store.begin_turn(new, "continuation after handoff")
+            session_store.finish_turn(new, assistant="cont")
+            _SessionTail(app, new).pump()
+            await pilot.pause()
+
+            assert _user_rows(app, "historical prompt one") == []
+            assert _user_rows(app, "historical prompt two") == []
+            assert len(_user_rows(app, "continuation after handoff")) == 1
+
+    asyncio.run(body())
+
+
+def test_a_failed_spawn_leaves_no_pending_user_text_to_suppress_a_later_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from miniouto.cli.tui.app import _SessionTail
+
+    async def failing_exec(*argv: str, **kwargs: Any) -> Any:
+        raise FileNotFoundError("spawn failed")
+
+    async def body() -> None:
+        monkeypatch.setattr(
+            tui_module.bridge, "asyncio_create_subprocess_exec", failing_exec
+        )
+        app = ChatTUI()
+        async with app.run_test(size=BOOT) as pilot:
+            await pilot.pause()
+            session = tui_harness.pin_session(app, "app-spawn-pending-user")
+            app._pending_user_text.setdefault(session, []).append("same prompt")
+            await app._run_chat_child(["python", "-m", "miniouto", "chat"], session)
+            assert app._pending_user_text.get(session, []) == []
+
+            # A later external turn with the same text must not be suppressed.
+            session_store.begin_turn(session, "same prompt")
+            session_store.finish_turn(session, assistant="done")
+            _SessionTail(app, session).pump()
+            await pilot.pause()
+            assert len(_user_rows(app, "same prompt")) == 1
+
+    asyncio.run(body())
+
+
+def test_a_stale_handoff_flag_does_not_suppress_the_fallback_marker() -> None:
+    async def body() -> None:
+        app = ChatTUI()
+        async with app.run_test(size=BOOT) as pilot:
+            await pilot.pause()
+            tui_harness.pin_session(app, "app-ho-stale-old")
+            new = "app-ho-stale-new"
+            session_store.create(new)
+            app._handoff_marker_seen = True
+
+            class _SilentTail:
+                def pump(self) -> None:
+                    pass
+
+                def close(self) -> None:
+                    pass
+
+            await app._consume_chat_line(
+                f"------summary → {new}------\n", _SilentTail(), "app-ho-stale-old"
+            )
+            await app._consume_chat_line(
+                "summary: /tmp/sum\n", _SilentTail(), "app-ho-stale-old"
+            )
+            await pilot.pause()
+
+            texts = [tui_harness.row_text(r) for r in app._window.rows]
+            markers = [t for t in texts if "summary → app-ho-stale-new" in t]
+            assert len(markers) == 1, texts
+
+    asyncio.run(body())
+
+
+def test_escape_with_a_negative_timestamp_delta_does_not_stop_the_turn() -> None:
+    async def body() -> None:
+        app = ChatTUI()
+        async with app.run_test(size=BOOT) as pilot:
+            await pilot.pause()
+            app._busy = True
+            app._cancel_event = threading.Event()
+            base = time.monotonic()
+            app.handle_key(Key("Esc"), pressed_at=base)
+            app.handle_key(Key("Esc"), pressed_at=base - 1.0)
+            assert app._cancel_event.is_set() is False
+
+    asyncio.run(body())
+
+
+def test_poll_config_files_repaints_chip_on_external_default_model_write_without_spurious_notices() -> None:
+    async def body() -> None:
+        record = provider_store.Provider(
+            name="poll-default-model-prov",
+            api_format="openai",
+            base_url="http://127.0.0.1:9/v1",
+            default_model="poll-model-v1",
+        )
+        provider_store.upsert(record)
+        saved_settings = settings_store.load()
+        settings_store.save(replace(saved_settings, provider=record.name))
+        session = "app-chip-poll-test"
+        session_config.clear(session)
+        try:
+            app = ChatTUI()
+            async with app.run_test(size=BOOT) as pilot:
+                await pilot.pause()
+                tui_harness.pin_session(app, session)
+                session_config._save(session, session_config.ProviderConfig(provider=record.name))
+                app._poll_config_files()  # establish the baseline observation
+                notices_before = [
+                    r for r in app._window.rows if "now runs" in tui_harness.row_text(r)
+                ]
+
+                # Unchanged tree: a second poll posts no notice row.
+                rows_before = len(app._window.rows)
+                app._poll_config_files()
+                assert len(app._window.rows) == rows_before
+
+                # External write to providers.toml default_model with no model pin.
+                new_model = f"{record.default_model}-external-poll"
+                provider_store.upsert(replace(record, default_model=new_model))
+                app._poll_config_files()
+                await pilot.pause()
+
+                chip = app._panel.get_chip("outo")
+                assert chip is not None and chip.value.startswith(new_model)
+                notices_after = [
+                    r for r in app._window.rows if "now runs" in tui_harness.row_text(r)
+                ]
+                assert len(notices_after) == len(notices_before) + 1
+        finally:
+            session_config.clear(session)
+            settings_store.save(saved_settings)
+            if provider_store.get(record.name) is not None:
+                provider_store.remove(record.name)
 
     asyncio.run(body())

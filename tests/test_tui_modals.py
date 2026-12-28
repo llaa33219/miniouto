@@ -53,6 +53,7 @@ from miniouto.cli.tui.modals import (
     default_system_commands,
 )
 from miniouto.cli.tui.theme import MINIOUTO_THEME, color
+from miniouto.core import runtime as runtime_module
 from miniouto.core.providers import catalog_compatibility
 from miniouto.storage import providers as provider_store
 from miniouto.storage import session_config
@@ -1866,3 +1867,28 @@ def test_a_cjk_glyph_on_the_dialog_edge_does_not_shift_the_border(modal_factory)
                 last = sum(cell_len(c) for c in plain[: plain.rfind("█")])
                 assert first == left, (pad, plain)
                 assert last == right, (pad, plain)
+
+
+def test_values_for_all_empty_outo_pin_resolves_without_writing_pin(
+    settings_home: str, session: str
+) -> None:
+    # Given: an all-empty outo pin over a configured default
+    settings_store.save(
+        replace(settings_store.load(), provider="pop-alpha", model="", reasoning="")
+    )
+    session_config.set_fields(session, style="default")
+    pin_before = session_config.read(session)
+    before_bytes = session_config.path_for(session).read_bytes()
+    default = runtime_module.default_provider_config()
+    expected_provider = default.provider
+    expected_model = default.model
+
+    # When: the outo popup reads its values
+    popup = open_popup(FakeApp(), session, config_module.OUTO_TARGET)
+    provider, model, _reasoning = popup._values()
+
+    # Then: they are the runtime-resolved provider and model, and the pin is untouched
+    assert provider == expected_provider and provider != ""
+    assert model == expected_model and model != ""
+    assert session_config.path_for(session).read_bytes() == before_bytes
+    assert session_config.read(session) == pin_before

@@ -28,6 +28,7 @@ from typing import Any
 from ...core.runtime import default_provider_config
 from ...storage import providers as provider_store
 from ...storage import session_config
+from ...storage import settings as settings_store
 from . import bridge
 
 __all__ = [
@@ -39,6 +40,7 @@ __all__ = [
     "SENTINEL_SAME_AS_OUTO",
     "SUBAGENT_TARGET",
     "TrioTarget",
+    "resolved_trio",
 ]
 
 SENTINEL_CATALOG_ADD = "__catalog_add__"
@@ -180,6 +182,37 @@ def _record(name: str) -> provider_store.Provider | None:
     """The provider record `name`, or None for an unset (inheriting) key."""
 
     return provider_store.get(name) if name else None
+
+
+def resolved_trio(session: str) -> tuple[tuple[str, str, str], tuple[str, str, str]]:
+    """What the runtime will actually run for THIS session, outo then subagent.
+
+    (a) It mirrors the runtime's own resolution chain so the display cannot
+    drift from it: the display and the popup's writes read the runtime's own
+    answer, never a re-derivation that can drift.
+    (b) It is READ-ONLY — it never freezes a pin and never raises: looking at a
+    session must not adopt anything, and an unconfigured install still opens.
+    """
+
+    pinned = session_config.read(session) or session_config.EMPTY
+    s = settings_store.load()
+    provider_name = pinned.provider or s.provider
+    record = provider_store.get(provider_name) if provider_name else None
+    model = pinned.model or (record.default_model if record else "")
+    reasoning = pinned.reasoning or ((record.reasoning_effort or "") if record else "")
+    outo = (provider_name, model, reasoning)
+
+    # Lazy import to avoid an import cycle with core/runtime.
+    from ...core import runtime
+
+    token = runtime._effective_subagent_pm(session)
+    if not token:
+        return outo, ("", "", "")
+    # Same split as `cli/chat.py:_parse_pm`: FIRST `/`, then LAST `:`.
+    sub_provider, _slash, rest = token.partition("/")
+    head, colon, tail = rest.rpartition(":")
+    sub_model, sub_reasoning = (head, tail) if colon else (rest, "")
+    return outo, (sub_provider.strip(), sub_model.strip(), sub_reasoning.strip())
 
 
 def _default_reasoning(model: str, provider_name: str) -> str | None:

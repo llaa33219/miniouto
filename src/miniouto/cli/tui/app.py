@@ -74,6 +74,7 @@ from ...storage import sessions as session_store
 from ...storage import settings as settings_store
 from ...storage import styles as style_store
 from . import bridge, pt
+from . import config as tui_config
 from . import graphics as graphics_module
 from . import nodes as nodes_module
 from .config import (
@@ -179,6 +180,7 @@ _SPINNER_INTERVAL = 0.08
 _SPINNER_DEFAULT_TEXT = "Working…"
 
 _INBOX_POLL_INTERVAL = 1.0
+_CONFIG_POLL_INTERVAL = 1.0
 """How often the idle TUI drains ``core.inbox``.
 
 No registry callback pushes messages any more (a detached ``miniouto chat
@@ -793,6 +795,7 @@ class _SessionTail:
         turns = data.turns if data else []
         while turn_index < len(turns):
             turn = turns[turn_index]
+            self._app._mount_turn_user(self._session, turn_index, turn)
             events = turn.events or []
             while event_index < len(events):
                 self._app._add_event_row(LoopEvent.from_dict(events[event_index]))
@@ -901,11 +904,12 @@ class ChatTUI:
         # ── chat state (the old names, deliberately) ───────────────────────
         self._busy = False
         self._delivery_in_flight = False
-        """Claimed for the whole wakeup dispatch (busy is only set in `_dispatch`)."""
+        """Claimed for the whole wakeup delivery (busy is set in `_run_chat_child`)."""
         self._logo_shown = False
         self._chat_started = False
         self._session_assigned = False
         self._session_name: str | None = None
+        self._last_resolved_trio: tuple[str, str, str] | None = None
         self._unassigned_inbox = f"tui-pending-{uuid.uuid4().hex[:12]}"
         self._optimistic_rows: dict[str, Any] = {}
         self._pending_tool_rows: list[ToolRow] = []
@@ -929,6 +933,7 @@ class ChatTUI:
         self._chat_stop_pending = False
         self._chat_reopened: str | None = None
         self._pending_handoff_session: str = ""
+        self._handoff_marker_seen = False
         self._tail_cursors: dict[str, tuple[int, int]] = {}
         """Per-session (turn, event) cursor the session tail resumes from.
 
@@ -936,6 +941,10 @@ class ChatTUI:
         new one replayed the whole session file as though it were new
         (defect: turn 2 remounted turn 1's tool/thinking/response rows).
         """
+        # Per-session turn indices whose turn.user the log already shows, and
+        # the optimistic prompt rows the tail must therefore not mount twice.
+        self._tail_user_seen: dict[str, set[int]] = {}
+        self._pending_user_text: dict[str, list[str]] = {}
         self._wakeup_failures: dict[str, int] = {}
         """Consecutive wakeup turns that drained nothing, per session.
 
@@ -957,6 +966,8 @@ class ChatTUI:
         self._wizard_working = False
         self._update_notice: str | None = None
         self._inbox_timer: Timer | None = None
+        self._config_timer: Timer | None = None
+        self._config_signature: tuple[tuple[int, int], tuple[int, int], tuple[int, int]] | None = None
         self._top_load_timer: Timer | None = None
         """Keeps a top-pinned view loading older chunks until first == 0."""
 
@@ -1713,6 +1724,10 @@ class ChatTUI:
             self._inbox_timer = self.set_interval(
                 _INBOX_POLL_INTERVAL, self._deliver_pending_messages
             )
+        if self._config_timer is None:
+            self._config_timer = self.set_interval(
+                _CONFIG_POLL_INTERVAL, self._poll_config_files
+            )
         self._booted = True
         self.run_worker(self._check_for_updates(), exclusive=False)
         self.compose(*size)
@@ -1734,6 +1749,7 @@ class ChatTUI:
             timer.stop()
         self._timers.clear()
         self._inbox_timer = None
+        self._config_timer = None
         self._top_load_timer = None
         self._spin_timer = None
         self._workers.cancel_all()
@@ -1840,7 +1856,7 @@ class ChatTUI:
         return self._route_paste(text)
 
     # ── keys ──────────────────────────────────────────────────────────────
-    def handle_key(self, key: Key) -> bool:
+    def handle_key(self, key: Key, pressed_at: float | None = None) -> bool:
         """The one key router: global bindings → modal → the focused node."""
 
         code = key.code
@@ -1867,7 +1883,7 @@ class ChatTUI:
             return bool(self.screen.handle_key(key))
 
         if code == "Esc":
-            self.action_escape_pressed()
+            self.action_escape_pressed(pressed_at)
             return True
         # The input editor owns the MODIFIED navigation keys while it is
         # focused: Ctrl+Home/End jump the document, Shift+Home/End select to the
@@ -1905,7 +1921,7 @@ class ChatTUI:
         target = self._focused
         return bool(target is not None and target.handle_key(key, self))
 
-    def action_escape_pressed(self) -> None:
+    def action_escape_pressed(self, pressed_at: float | None = None) -> None:
         """Esc: modal → dismiss, busy → double-press stop, else nothing."""
 
         if isinstance(self.screen, Modal):
@@ -1914,8 +1930,13 @@ class ChatTUI:
         if not self._busy or self._cancel_event is None:
             self._last_escape = 0.0
             return
-        now = time.monotonic()
-        if now - self._last_escape <= _ESC_DOUBLE_PRESS_WINDOW:
+        # The asyncio loop can be starved for seconds under heavy load, so the
+        # time the handler runs is not the time the key was pressed. Measure
+        # the double-press window from the press timestamp captured on xnano's
+        # input thread; the hint deadline stays on handler time below.
+        now = pressed_at if pressed_at is not None else time.monotonic()
+        # A negative delta (an older queued press timestamp) is not a second press.
+        if 0.0 <= now - self._last_escape <= _ESC_DOUBLE_PRESS_WINDOW:
             self._last_escape = 0.0
             self._esc_hint = "stopping after the current step…"
             self._esc_hint_until = float("inf")
@@ -1940,7 +1961,7 @@ class ChatTUI:
         else:
             self._last_escape = now
             self._esc_hint = "press esc again to stop"
-            self._esc_hint_until = now + _ESC_DOUBLE_PRESS_WINDOW
+            self._esc_hint_until = time.monotonic() + _ESC_DOUBLE_PRESS_WINDOW
             self._spinner_status(self._esc_hint)
 
     # ── mouse ─────────────────────────────────────────────────────────────
@@ -2086,6 +2107,9 @@ class ChatTUI:
 
     # ── actions ───────────────────────────────────────────────────────────
     def action_clear_log(self) -> None:
+        if self._busy or self._delivery_in_flight:
+            self._post_system("a turn is running — stop it (esc esc) before clearing")
+            return
         self._log.remove_children()
         self._reset_rows()
         self._logo_shown = False
@@ -2282,6 +2306,9 @@ class ChatTUI:
         self._stream_thinking_row = None
         self._pending_tool_rows.clear()
         self._row_origins.clear()
+        self._tail_user_seen.clear()
+        self._pending_user_text.clear()
+        self._handoff_marker_seen = False
 
     def _mount_row(self, row: Any, msg_ref: str | None = None) -> None:
         # A row on screen is a frame that changed: this is the one place every
@@ -2302,6 +2329,22 @@ class ChatTUI:
         return RowStatic(Text("> ", style=f"bold {self.current_theme.accent}") + Text(text))
     def _post_user(self, text: str) -> None:
         self._mount_row(self._user_row(text))
+
+    def _mount_turn_user(self, session: str, turn_index: int, turn: Any) -> None:
+        """Render a turn's ``turn.user`` once, unless an optimistic row shows it."""
+
+        seen = self._tail_user_seen.setdefault(session, set())
+        if turn_index in seen:
+            return
+        seen.add(turn_index)
+        if not turn.user:
+            return
+        pending = self._pending_user_text.get(session, [])
+        if turn.user in pending:
+            # The optimistic row is already on screen; consume its one entry.
+            pending.remove(turn.user)
+            return
+        self._post_user(turn.user)
 
     def _post_alarm_row(self, text: str) -> None:
         """Render an alarm as the user message the model actually receives.
@@ -2457,6 +2500,10 @@ class ChatTUI:
             # `emit_final_answer` behind it, so a forgotten-but-mounted row
             # would sit next to the canonical answer forever.
             self._retire_live_stream_rows()
+        if event.kind == "handoff":
+            # Record that the tail rendered the marker so _apply_handoff does
+            # not mount a second copy of the same transition row.
+            self._handoff_marker_seen = True
         plain: Any = EventRow(Text(event.text))
         if event.kind == "error":
             plain.add_class("-error")
@@ -2549,7 +2596,40 @@ class ChatTUI:
             self._render_spinner("", "")
 
     # ── chips ─────────────────────────────────────────────────────────────
+    @staticmethod
+    def _stat_signature(path: Path) -> tuple[int, int]:
+        with contextlib.suppress(OSError):
+            st = os.stat(path)
+            return (st.st_mtime_ns, st.st_size)
+        return (0, -1)
+
+    def _poll_config_files(self) -> None:
+        """Repaint the chips only when one of the three config stores changed.
+
+        WHY: another process (or `config set`) can move the pin, the global
+        default or a provider record without this TUI hearing about it. An
+        idle second must cost three stats and NO repaint; `bridge.config_show`
+        already invalidates its own memo on the same three stats.
+        """
+        signature = (
+            self._stat_signature(session_config.path_for(self._config_session())),
+            self._stat_signature(settings_store.SETTINGS_FILE),
+            self._stat_signature(provider_store.PROVIDERS_FILE),
+        )
+        if signature == self._config_signature:
+            return
+        self._config_signature = signature
+        self._refresh_chips()
+
     def _refresh_chips(self) -> None:
+        self._refresh_chips_noticing()
+
+    def _refresh_chips_noticing(self) -> None:
+        # Read the last resolved trio BEFORE the repaint so the notice compares
+        # against the previous resolved value, not the formatted chip text.
+        resolved = ("", "", "")
+        with contextlib.suppress(Exception):
+            resolved = tui_config.resolved_trio(self._config_session())[0]
         s = settings_store.load()
         # Read-through: the pinned session's own config wins, so a TUI bound to a
         # session shows THAT session's provider/model/reasoning even while the
@@ -2573,6 +2653,10 @@ class ChatTUI:
         self._panel.set_value("style", pinned_style or "-")
         name = self._session_name if self._chat_started and self._session_name else ""
         self._panel.set_session(name)
+
+        if self._last_resolved_trio is not None and resolved != self._last_resolved_trio and any(resolved):
+            self._post_system(f"this session now runs {resolved[0]}/{resolved[1]}:{resolved[2]}")
+        self._last_resolved_trio = resolved
 
     # ── session events ────────────────────────────────────────────────────
     def _show_logo(self) -> None:
@@ -2610,6 +2694,9 @@ class ChatTUI:
         a missing file as empty).
         """
 
+        if self._busy or self._delivery_in_flight:
+            self._post_system("a turn is running — stop it (esc esc) before starting a new session")
+            return
         self.run_worker(self._new_session_flow(), exclusive=False)
 
     async def _new_session_flow(self) -> None:
@@ -2625,6 +2712,9 @@ class ChatTUI:
         self._logo_shown = False
         self._sync_ticker()
         data = session_store.load(session_name)
+        # The rebuild rendered every turn's user row itself; mark them seen so
+        # a later tailer does not mount them a second time.
+        self._tail_user_seen[session_name] = set(range(len(data.turns)))
         # Bulk: rows are only collected here; `_mount_tail_window` mounts just the
         # trailing window instead of the whole history.
         self._bulk_loading = True
@@ -3075,6 +3165,9 @@ class ChatTUI:
         def on_close(result: str | None) -> None:
             if result is None:
                 return
+            if self._busy or self._delivery_in_flight:
+                self._post_system("a turn is running — stop it (esc esc) before switching sessions")
+                return
             if result == "__new__":
                 self._new_session()
                 return
@@ -3198,8 +3291,8 @@ class ChatTUI:
         into one prompt and one turn, and an empty inbox is a no-op.
         """
 
-        # The busy check alone is NOT the re-entry guard. The wakeup is not
-        # `_dispatch`, so nothing sets `_busy` for it, and two callers (a
+        # The busy check alone is NOT the re-entry guard. `_busy` is only set
+        # inside `_run_chat_child`, AFTER the row mounts below, and two callers (a
         # `_refresh_inbox` worker completing its CLI listing, and the 1 s
         # poll firing again on the now-cached answer) can BOTH reach
         # `_post_user` before the wakeup child's drain unlinks the files —
@@ -3266,6 +3359,7 @@ class ChatTUI:
                 self._reset_rows()
                 self._logo_shown = False
             self._post_user(text)
+            self._pending_user_text.setdefault(session, []).append(text)
             self._log.anchor()
             # The wakeup IS a dispatch: same streaming child, the inbox drain
             # as its prompt (`--alarms` swaps the prompt argument for the drain).
@@ -3431,14 +3525,21 @@ class ChatTUI:
         ``------summary → X------`` + ``summary: <dir>`` marker pair the CLI
         prints at the transition) and PERSISTED by the CLI itself (the old
         session's file gets the marker as its own trailing turn). The TUI
-        mounts the marker row for the live log, pins the new session, and
-        reloads nothing here — the pin move is what makes the
-        ``_deliver_pending_messages`` call after the turn read the NEW
-        session's inbox, where the continuation message already is.
+        mounts the marker row for the live log when the tail did not already
+        render it, pins the new session, and reloads nothing here. The CLI has
+        already drained the continuation message into the NEW session's first
+        ``turn.user``, which the new session's tail renders as a user row.
         """
 
         marker = f"------summary → {new_session}------\nsummary: {summary_dir}"
-        self._mount_row(EventRow(Text(marker)))
+        # When the tail already replayed the persisted handoff event, the
+        # marker row is on screen; mount our own only when it has not.
+        if not self._handoff_marker_seen:
+            self._mount_row(EventRow(Text(marker)))
+        self._handoff_marker_seen = False
+        # A non-fresh target already has turns on disk; do not mount its transcript.
+        existing = session_store.load(new_session)
+        self._tail_user_seen[new_session] = set(range(len(existing.turns)))
         self._pin_session(new_session)
         self._refresh_chips()
         self._spinner_status(f"handoff → {new_session}")
@@ -3480,6 +3581,7 @@ class ChatTUI:
             await asyncio.to_thread(self._adopt_minted_session)
             self._refresh_chips()
         session = self._pinned_session()
+        self._pending_user_text.setdefault(session, []).append(prompt)
         argv = self._chat_argv(prompt, session)
         await self._run_chat_child(argv, session)
 
@@ -3490,6 +3592,10 @@ class ChatTUI:
         only difference between them is the argv.
         """
 
+        # The wakeup lane never went through _dispatch's _busy = True, which
+        # left esc-esc a no-op during an alarm turn and let a typed prompt
+        # cancel it instead of queueing behind it.
+        self._busy = True
         self._cancel_event = threading.Event()
         self._last_escape = 0.0
         tailer = _SessionTail(self, session)
@@ -3520,6 +3626,8 @@ class ChatTUI:
                 self._wakeup_failures[session] = (
                     self._wakeup_failures.get(session, 0) + 1
                 )
+            # An unconsumed entry belongs to a turn that never reached disk.
+            self._pending_user_text.pop(session, None)
             self._finish_turn_housekeeping()
             return
         self._chat_proc = proc
@@ -3552,6 +3660,9 @@ class ChatTUI:
             # still open HERE — the one place the settle can complete.
             with contextlib.suppress(Exception):
                 await self._settle_chat_child(proc, signal_first=False)
+            self._busy = False
+            # An unconsumed entry belongs to a turn that never reached disk.
+            self._pending_user_text.pop(session, None)
             raise
         finally:
             self._chat_proc = None
@@ -3561,6 +3672,8 @@ class ChatTUI:
             self._delivery_in_flight = False
         code = proc.returncode if proc.returncode is not None else 0
         tailer.close()
+        # An unconsumed entry belongs to a turn that never reached disk.
+        self._pending_user_text.pop(session, None)
         if self._chat_stop_pending:
             self._post_system("stopped by user (esc esc)")
             self._chat_stop_pending = False
@@ -3758,6 +3871,8 @@ class ChatTUI:
             # re-open the tail on it.
             new_session = self._pending_handoff_session
             self._pending_handoff_session = ""
+            # Only a marker THIS pump replays may suppress the fallback mount.
+            self._handoff_marker_seen = False
             tailer.pump()
             tailer.close()
             self._apply_handoff(new_session, stripped[len("summary: "):])
@@ -4364,7 +4479,10 @@ class ChatTUI:
                 keyboard.key, keyboard.kind, keyboard.modifiers, keyboard.text
             )
             if key is not None and self._running:
-                hop(self.handle_key, key)
+                # Capture the press time on the input thread: the loop handler
+                # may run seconds later under load.
+                pressed = time.monotonic()
+                hop(self.handle_key, key, pressed)
 
         def on_mouse(context: Any) -> None:
             # The wheel arrives on its own hook, so `mouse.kind` here is a
